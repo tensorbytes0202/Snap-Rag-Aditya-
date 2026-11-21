@@ -70,7 +70,10 @@ def sidebar() -> None:
         if upload and st.button("Index this PDF", use_container_width=True):
             with st.spinner("Extracting, embedding and indexing..."):
                 _, error = api("POST", "/upload", files={"file": (upload.name, upload.getvalue(), "application/pdf")})
-            st.error(error) if error else st.success("Indexed.")
+            if error:
+                st.error(error)
+            else:
+                st.success("Indexed.")
 
         data, _ = api("GET", "/documents")
         documents = [d["name"] for d in (data or {}).get("documents", [])]
