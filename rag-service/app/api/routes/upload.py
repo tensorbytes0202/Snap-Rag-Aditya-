@@ -3,14 +3,19 @@ from pathlib import Path as _Path
 
 from fastapi import APIRouter, UploadFile, File, HTTPException, Depends
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import Response
 
 from app.core.config import settings
+from app.core.identity import owner_key
 from app.core.security import get_current_user_id
-from app.services.pdf_service import count_pages, sanitize_filename, PDFFileLockedError
+from app.cache.cache_service import clear_all_cache
+from app.repositories.vector_repository import delete_document_vectors
+from app.services.document_paths import document_prefix, raw_pdf_key
+from app.storage import get_store
+from app.services.pdf_service import count_pages, sanitize_filename, validate_stored_filename, PDFFileLockedError
 from app.services.rate_limiter import QuotaExceeded, consume, is_guest, refund
 from app.services.document_service import (
     ingest_document,
-    DocumentOwnershipError,
     DocumentBeingProcessedError,
     CaseInsensitiveNameConflictError,
     ScannedPDFError,
@@ -20,6 +25,8 @@ from app.services.document_registry import (
     set_active_document,
     get_active_document,
     get_documents,
+    is_document_indexed,
+    remove_document,
 )
 
 
@@ -147,11 +154,6 @@ async def _ingest(content: bytes, safe_name: str, user_id: str):
             status_code=409,
             detail=f"A document with this name already exists: {exc.existing_name}",
         )
-    except DocumentOwnershipError:
-        raise HTTPException(
-            status_code=409,
-            detail="A document with this name was uploaded by another user.",
-        )
     except PDFFileLockedError:
         raise HTTPException(
             status_code=409,
@@ -186,7 +188,7 @@ def list_documents(
     """
 
     return {
-        "documents": get_documents(owner=user_id),
+        "documents": get_documents(user_id),
         "active_document": get_active_document(user_id),
     }
 
@@ -208,7 +210,7 @@ def select_document(
 
     if not any(
         doc["name"] == document_name
-        for doc in get_documents(owner=user_id)
+        for doc in get_documents(user_id)
     ):
         raise HTTPException(status_code=404, detail="Document not found.")
 
@@ -238,3 +240,66 @@ def active_document(
     return {
         "active_document": get_active_document(user_id)
     }
+
+
+# ==========================================================
+# Download / Preview Document (owner only)
+# ==========================================================
+
+def _owned_document(document_name: str, user_id: str) -> str:
+    """The validated stored name, or 404 -- a document owned by someone else
+    is reported as missing so names can't be probed."""
+
+    try:
+        name = validate_stored_filename(document_name)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    if not is_document_indexed(user_id, name):
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    return name
+
+
+@router.get("/documents/{document_name}/file")
+def document_file(
+    document_name: str,
+    user_id: str = Depends(get_current_user_id),
+):
+    """The stored PDF, for the in-app preview."""
+
+    name = _owned_document(document_name, user_id)
+    found = get_store().get(raw_pdf_key(owner_key(user_id), name))
+
+    if found is None:
+        raise HTTPException(status_code=404, detail="Document file not found.")
+
+    return Response(content=found.data, media_type="application/pdf", headers={"Content-Disposition": "inline"})
+
+
+# ==========================================================
+# Delete Document (owner only)
+# ==========================================================
+
+@router.delete("/documents/{document_name}")
+def delete_document(
+    document_name: str,
+    user_id: str = Depends(get_current_user_id),
+):
+    """Remove a document: registry entry, vectors, BM25 index and stored PDF."""
+
+    name = _owned_document(document_name, user_id)
+
+    delete_document_vectors(name, owner_key=owner_key(user_id))
+
+    if not remove_document(user_id, name):
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    # The stored PDF and the BM25 index (and any staged leftovers) of this
+    # user's document, and nothing else.
+    get_store().delete_prefix(document_prefix(owner_key(user_id), name))
+
+    # Cached answers may quote the removed document.
+    clear_all_cache()
+
+    return {"deleted": name}

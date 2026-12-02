@@ -1,4 +1,30 @@
-# SnapRAG: status of the plan (updated 2026-10-23, 14:50)
+# SnapRAG paper and evaluation status
+
+## Current artifact check (2026-12-02)
+
+The application implementation has expanded beyond the original research prototype:
+there is now a Next.js web app, PostgreSQL-backed UI data, an owner-scoped FastAPI RAG
+service, optional Redis caching, and a local ObjectStore abstraction. R2 is not
+implemented. The full architecture and implementation map are in
+[`../docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md).
+
+| Evaluation item | Current evidence |
+|---|---|
+| 75-question document retrieval | Complete retrieval-only result file; supports retrieval metrics, not answer-quality claims |
+| 75-question end-to-end DocQA | Incomplete: saved answer sample sizes are uneven; a temporary full-run file has only 49 hybrid+reranker rows |
+| SnapRAG-LongConv | One 80-turn repeat with `full`, `no_memory`, and `archive`; `full` and `no_memory` each contain one failed turn, and intervals are wide |
+| Verification ladder and verifier audit | Not established by complete, matched current result artifacts |
+| Confidence calibration and full ablations | Not complete |
+| Paper | Draft; results-dependent abstract, conclusion, and claims must remain provisional |
+
+Use the artifact-backed metrics and caveats in
+[`../SnapRAG_Benchmark_Results.md`](../SnapRAG_Benchmark_Results.md) and
+[`../docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md). The run-status notes below are
+preserved as the historical 2026-10-23 snapshot; they are not the current status.
+
+---
+
+## Historical plan status (recorded 2026-10-23)
 
 ## What stopped the experiments
 

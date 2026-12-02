@@ -71,9 +71,9 @@ def run_retrieval_pipeline(question: str, force_hyde: bool = False):
 # Dense Retrieval
 # ==========================================================
 
-def retrieve_chunks(queries, metadata, config):
+def retrieve_chunks(queries, metadata, config, *, owner_key):
     """Dense search for every query, merged: each chunk keeps its best
-    score, sorted best first."""
+    score, sorted best first. Only `owner_key`'s own documents are searched."""
 
     metadata = metadata or {}
 
@@ -89,6 +89,7 @@ def retrieve_chunks(queries, metadata, config):
             limit=config.get("dense_top_k", 10),
             document_name=metadata.get("document_name"),
             page=metadata.get("page"),
+            owner_key=owner_key,
         )
 
         for hit in hits:
@@ -184,3 +185,22 @@ def build_citations(sources, top_k=10):
             break
 
     return citations
+
+
+def source_previews(sources, limit=5, max_chars=700):
+    """The retrieved passages behind an answer, trimmed for display in a UI:
+    document, page, the best-matching chunk text and its scores. Only what the
+    retriever actually returned -- nothing is invented."""
+
+    return [
+        {
+            "document": source.get("document"),
+            "page": source.get("page"),
+            "text": (source.get("text") or "")[:max_chars],
+            "vector_score": source.get("vector_score"),
+            "bm25_score": source.get("bm25_score"),
+            "rerank_score": source.get("rerank_score"),
+            "retrieval_type": source.get("retrieval_type"),
+        }
+        for source in sources[:limit]
+    ]

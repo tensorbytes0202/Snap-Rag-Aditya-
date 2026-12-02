@@ -46,7 +46,7 @@ def tmp_storage(tmp_path, monkeypatch):
     # The document pages a snapshot cites live in Qdrant; tests have none.
     from app.services import reconstruction
 
-    monkeypatch.setattr(reconstruction, "get_page_texts", lambda document, pages: {})
+    monkeypatch.setattr(reconstruction, "get_page_texts", lambda document, pages, owner_key=None: {})
 
     return tmp_path / "storage"
 
@@ -171,6 +171,11 @@ class FakeQdrant:
 
     def __init__(self):
         self.collections = {}
+        self.payload_indexes = []
+
+    def create_payload_index(self, collection_name, field_name, field_schema=None):
+        # Qdrant Cloud demands an index for every field a filter uses.
+        self.payload_indexes.append((collection_name, field_name))
 
     def get_collections(self):
         names = list(self.collections)
@@ -250,3 +255,84 @@ def snapshot_json(facts=(), user_facts=(), decisions=(), open_questions=(), enti
         "decisions": [{"topic": t, "status": s, "turn": n} for t, s, n in decisions],
         "open_questions": list(open_questions),
     })
+
+
+# ==========================================================
+# A Qdrant stand-in that applies filters and records them
+# ==========================================================
+
+class _Point:
+
+    def __init__(self, payload, score=0.0):
+        self.payload, self.score = payload, score
+
+
+def _matches(payload, flt) -> bool:
+
+    def holds(condition):
+        match = condition.match
+        value = payload.get(condition.key)
+        return value in match.any if hasattr(match, "any") else value == match.value
+
+    return all(holds(c) for c in (flt.must or [])) and not any(holds(c) for c in (flt.must_not or []))
+
+
+class FakeDocQdrant:
+
+    def __init__(self):
+        self.points = {}
+        self.filters = []        # (operation, filter) of every filtered call
+
+    def get_collections(self):
+        return type("C", (), {"collections": []})()
+
+    def create_collection(self, **kwargs):
+        pass
+
+    def create_payload_index(self, **kwargs):
+        pass
+
+    def upsert(self, collection_name, points):
+        for point in points:
+            self.points[point.id] = (np.array(point.vector, dtype=float), dict(point.payload))
+
+    def query_points(self, collection_name, query, query_filter=None, limit=10):
+        self.filters.append(("search", query_filter))
+        hits = [
+            _Point(payload, float(vector @ np.array(query)))
+            for vector, payload in self.points.values()
+            if query_filter is None or _matches(payload, query_filter)
+        ]
+        hits.sort(key=lambda p: p.score, reverse=True)
+        return type("R", (), {"points": hits[:limit]})()
+
+    def scroll(self, collection_name, scroll_filter=None, limit=10, with_payload=True):
+        self.filters.append(("scroll", scroll_filter))
+        return [_Point(p) for _, p in self.points.values() if _matches(p, scroll_filter)][:limit], None
+
+    def count(self, collection_name, count_filter=None, exact=True):
+        self.filters.append(("count", count_filter))
+        return type("N", (), {"count": sum(_matches(p, count_filter) for _, p in self.points.values())})()
+
+    def delete(self, collection_name, points_selector):
+        flt = points_selector.filter
+        self.filters.append(("delete", flt))
+        self.points = {i: v for i, v in self.points.items() if not _matches(v[1], flt)}
+
+    def texts(self, owner, document):
+        return sorted(p["text"] for _, p in self.points.values()
+                      if p["owner_key"] == owner and p["document_name"] == document)
+
+
+@pytest.fixture
+def qdrant_docs(monkeypatch):
+    """An in-memory stand-in for the document collection that applies filters
+    and records every one it was given."""
+
+    from app.repositories import vector_repository
+
+    fake = FakeDocQdrant()
+    monkeypatch.setattr(vector_repository, "client", fake)
+    return fake
+
+

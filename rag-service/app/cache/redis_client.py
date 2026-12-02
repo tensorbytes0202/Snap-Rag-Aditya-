@@ -20,15 +20,33 @@ _log = logging.getLogger(__name__)
 
 COOLDOWN_SECONDS = 30
 
-redis_client = redis.Redis(
-    host=settings.REDIS_HOST,
-    port=settings.REDIS_PORT,
-    db=settings.REDIS_DB,
-    decode_responses=True,
-    socket_connect_timeout=1,
-    socket_timeout=1,
-    retry=Retry(NoBackoff(), 0),
-)
+def key_prefix() -> str:
+    """Namespace of every key SnapRAG writes (the Redis may be shared)."""
+    return settings.REDIS_KEY_PREFIX
+
+
+def _build_client() -> redis.Redis:
+    options = dict(
+        decode_responses=True,
+        socket_connect_timeout=settings.REDIS_TIMEOUT_SECONDS,
+        socket_timeout=settings.REDIS_TIMEOUT_SECONDS,
+        retry=Retry(NoBackoff(), 0),
+    )
+
+    # A rediss:// URL (Upstash) turns TLS on by itself. Built lazily: no
+    # connection is opened until the first command.
+    if settings.REDIS_URL:
+        return redis.Redis.from_url(settings.REDIS_URL, **options)
+
+    return redis.Redis(
+        host=settings.REDIS_HOST,
+        port=settings.REDIS_PORT,
+        db=settings.REDIS_DB,
+        **options,
+    )
+
+
+redis_client = _build_client()
 
 _skip_until = 0.0
 

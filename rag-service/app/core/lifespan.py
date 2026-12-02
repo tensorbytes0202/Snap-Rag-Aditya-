@@ -23,8 +23,7 @@ async def lifespan(app):
     # ------------------------------------------------------
 
     os.makedirs(settings.STORAGE_DIR, exist_ok=True)
-    os.makedirs(settings.RAW_DATA_PATH, exist_ok=True)
-    os.makedirs(settings.BM25_INDEX_DIR, exist_ok=True)
+    os.makedirs(settings.TMP_DIR, exist_ok=True)
 
     # ------------------------------------------------------
     # Warm up dependencies. A failure here (e.g. Qdrant is

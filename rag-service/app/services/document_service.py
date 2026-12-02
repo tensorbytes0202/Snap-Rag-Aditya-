@@ -3,6 +3,7 @@ import os
 import threading
 from contextlib import contextmanager
 
+from app.core.identity import owner_key as owner_key_of
 from app.services.pdf_extractor import extract_pdf_data
 from app.services.chunker import create_parent_child_chunks
 from app.services.embedding_service import generate_embeddings
@@ -10,7 +11,6 @@ from app.services.embedding_service import generate_embeddings
 from app.services.document_registry import (
     is_document_indexed,
     register_document,
-    get_document_owner,
     find_conflicting_name,
 )
 
@@ -36,18 +36,10 @@ _log = logging.getLogger(__name__)
 # store_embeddings calls can interleave and leave duplicate vectors
 # behind.
 _processing_lock = threading.Lock()
-_processing_names: set[str] = set()
+_processing_names: set[tuple[str, str]] = set()
 
 # Budget for the per-page gist lines sent with every query on this
 # document (see query_runner.Retrieval.top_context): roughly 1.5k tokens.
-
-
-class DocumentOwnershipError(Exception):
-    """A different user already owns a document registered under this name."""
-
-    def __init__(self, filename: str):
-        self.filename = filename
-        super().__init__(f"Document {filename!r} was uploaded by another user.")
 
 
 class DocumentBeingProcessedError(Exception):
@@ -80,7 +72,7 @@ class ScannedPDFError(Exception):
 
 
 @contextmanager
-def _reserve_for_processing(filename: str):
+def _reserve_for_processing(owner_key: str, filename: str):
 
     # Keyed on the casefolded name so two uploads that differ only in
     # letter case (e.g. "Report.pdf" and "report.pdf") are serialized
@@ -88,7 +80,8 @@ def _reserve_for_processing(filename: str):
     # second one gets DocumentBeingProcessedError while the first is
     # still in flight, instead of both racing the case-insensitive
     # conflict check below.
-    key = filename.casefold()
+    # Scoped by owner: two users uploading the same name do not block each other.
+    key = (owner_key, filename.casefold())
 
     with _processing_lock:
 
@@ -119,23 +112,21 @@ def _reserve_for_processing(filename: str):
 def ingest_document(
     content: bytes,
     filename: str,
-    uploaded_by: str | None = None,
+    uploaded_by: str,
 ):
+    """Index `content` as one of `uploaded_by`'s documents. The document is
+    identified by (owner, filename): another user's document of the same name
+    is neither visible nor affected."""
 
-    with _reserve_for_processing(filename):
+    owner_key = owner_key_of(uploaded_by)
 
-        pre_existing = is_document_indexed(filename)
+    with _reserve_for_processing(owner_key, filename):
 
-        if pre_existing:
+        pre_existing = is_document_indexed(uploaded_by, filename)
 
-            owner = get_document_owner(filename)
+        if not pre_existing:
 
-            if owner and uploaded_by and owner != uploaded_by:
-                raise DocumentOwnershipError(filename)
-
-        else:
-
-            conflicting_name = find_conflicting_name(filename)
+            conflicting_name = find_conflicting_name(uploaded_by, filename)
 
             if conflicting_name is not None:
                 raise CaseInsensitiveNameConflictError(conflicting_name)
@@ -151,7 +142,7 @@ def ingest_document(
             result = process_document(
                 file_path=tmp_path,
                 filename=filename,
-                uploaded_by=uploaded_by,
+                owner_key=owner_key,
                 pre_existing=pre_existing,
             )
 
@@ -160,7 +151,7 @@ def ingest_document(
             # exist or is stale. This os.replace is a same-filesystem
             # rename, so raw/<filename> is never missing or partially
             # written either way.
-            publish_pdf(tmp_path, filename)
+            publish_pdf(tmp_path, filename, owner_key)
 
             # Only after the file is actually in place do we record
             # it. If register_document itself then fails (a local
@@ -172,10 +163,10 @@ def ingest_document(
             # safer failure mode than the registry pointing at a file
             # that was never published.
             register_document(
+                uploaded_by,
                 filename,
                 result["pages"],
                 result["total_chunks"],
-                uploaded_by=uploaded_by,
             )
 
         finally:
@@ -204,7 +195,7 @@ def ingest_document(
 def process_document(
     file_path: str,
     filename: str,
-    uploaded_by: str | None = None,
+    owner_key: str,
     pre_existing: bool = False,
 ):
 
@@ -297,7 +288,7 @@ def process_document(
 
     create_collection()
 
-    bm25_tmp_path = stage_bm25_index(filename, chunks)
+    bm25_tmp_path = stage_bm25_index(owner_key, filename, chunks)
 
     try:
         store_embeddings(
@@ -305,8 +296,9 @@ def process_document(
             embeddings,
             filename,
             pre_existing=pre_existing,
+            owner_key=owner_key,
         )
-        commit_bm25_index(bm25_tmp_path, filename)
+        commit_bm25_index(bm25_tmp_path, owner_key, filename)
     except Exception:
         discard_bm25_index(bm25_tmp_path)
         raise

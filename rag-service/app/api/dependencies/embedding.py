@@ -1,8 +1,6 @@
 import logging
 
-from sentence_transformers import SentenceTransformer
-
-from app.core.config import settings
+from app.inference.embedders import build_embedder
 
 
 _log = logging.getLogger(__name__)
@@ -16,8 +14,6 @@ def get_embedding_model():
 
     if _embedding_model is None:
         _log.info("Loading embedding model...")
-        _embedding_model = SentenceTransformer(
-            settings.EMBEDDING_MODEL
-        )
+        _embedding_model = build_embedder()
 
     return _embedding_model

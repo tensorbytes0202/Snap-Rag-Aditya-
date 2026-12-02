@@ -1,146 +1,97 @@
-import json
 import logging
-import os
-import threading
 
-from app.core.config import settings
+from app.core.identity import owner_key
+from app.storage import get_store
+from app.storage.jsonobj import read_json, update_json
 
 
 logger = logging.getLogger(__name__)
 
-# Guards every read-modify-write cycle against the registry file
-# and the active-documents file so concurrent requests can't race
-# each other into a torn write.
-_lock = threading.Lock()
+# A document is identified by (owner, filename): two users can each hold a
+# "report.pdf". The registry maps "<owner key>/<filename>" to its entry; a
+# filename never contains "/" (see pdf_service), so the key is unambiguous.
+# Active documents map a user id to the filename of one of that user's own
+# documents.
+#
+# Both live in the object store as small JSON objects and are changed with a
+# compare-and-swap (see app.storage.jsonobj), so concurrent requests -- and,
+# later, several instances -- cannot overwrite each other's change. Every
+# change below is idempotent.
+#
+# document_registry.json (the older registry, keyed by filename alone) is
+# never read or written here: its entries have no verified owner. See
+# app.tools.legacy_preview.
+
+REGISTRY_KEY = "document_registry_v2.json"
+ACTIVE_KEY = "active_documents_v2.json"
 
 
-def _atomic_write(path, data):
+def _load_registry() -> dict:
 
-    directory = os.path.dirname(path)
-
-    if directory:
-        os.makedirs(directory, exist_ok=True)
-
-    tmp_path = f"{path}.tmp"
-
-    try:
-        with open(tmp_path, "w") as f:
-            json.dump(data, f, indent=4)
-
-        os.replace(tmp_path, path)
-
-    except Exception:
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
-        raise
+    return read_json(get_store(), REGISTRY_KEY)
 
 
-def _load_registry():
+def _load_active_documents() -> dict:
 
-    registry_file = settings.REGISTRY_FILE
-
-    if not os.path.exists(registry_file):
-        return {}
-
-    with open(registry_file, "r") as f:
-        return json.load(f)
+    return read_json(get_store(), ACTIVE_KEY)
 
 
-def _save_registry(registry):
-    _atomic_write(settings.REGISTRY_FILE, registry)
+def _key(user_id: str, document_name: str) -> str:
+
+    return f"{owner_key(user_id)}/{document_name}"
 
 
-def _load_active_documents():
+def is_document_indexed(user_id, document_name):
 
-    active_file = settings.ACTIVE_DOCUMENTS_FILE
-
-    if not os.path.exists(active_file):
-        return {}
-
-    with open(active_file, "r") as f:
-        return json.load(f)
-
-
-def _save_active_documents(active_documents):
-    _atomic_write(settings.ACTIVE_DOCUMENTS_FILE, active_documents)
-
-
-def is_document_indexed(document_name):
-
-    with _lock:
-        registry = _load_registry()
-
-    return document_name in registry
+    return _key(user_id, document_name) in _load_registry()
 
 
 def register_document(
+    user_id,
     document_name,
     pages,
     chunks,
-    uploaded_by: str | None = None,
 ):
+    """Record `document_name` as one of `user_id`'s documents (replacing that
+    user's earlier entry of the same name) and make it their active one."""
 
-    with _lock:
+    store = get_store()
 
-        registry = _load_registry()
+    update_json(store, REGISTRY_KEY, lambda registry: registry.__setitem__(
+        _key(user_id, document_name),
+        {"pages": pages, "chunks": chunks, "uploaded_by": user_id},
+    ))
 
-        # `uploaded_by` is stored so a re-upload of an existing name can
-        # be checked against its original owner (Ruling 20/23). It never
-        # appears in get_documents()'s public shape, and neither does
-        # `overview` (one gist line per page, see get_document_overview).
-        registry[document_name] = {
-            "pages": pages,
-            "chunks": chunks,
-            "uploaded_by": uploaded_by,
-        }
-
-        _save_registry(registry)
-
-        if uploaded_by:
-
-            active_documents = _load_active_documents()
-            active_documents[uploaded_by] = document_name
-            _save_active_documents(active_documents)
+    update_json(store, ACTIVE_KEY, lambda active: active.__setitem__(user_id, document_name))
 
     logger.info("Document registered: %s", document_name)
 
 
-def get_documents(owner: str | None = None):
-    """All documents, or with `owner` only the ones that user uploaded, so
-    one user (e.g. a demo guest) never sees another user's PDFs."""
+def get_documents(user_id):
+    """The documents `user_id` uploaded, and no one else's."""
 
-    with _lock:
-        registry = _load_registry()
+    prefix = owner_key(user_id) + "/"
 
-    documents = []
+    registry = _load_registry()
 
-    for name, info in registry.items():
-
-        if owner is not None and info.get("uploaded_by") != owner:
-            continue
-
-        documents.append({
-            "name": name,
-            "pages": info["pages"],
-            "chunks": info["chunks"],
-        })
-
-    return documents
+    return [
+        {"name": key[len(prefix):], "pages": info["pages"], "chunks": info["chunks"]}
+        for key, info in registry.items()
+        if key.startswith(prefix)
+    ]
 
 
-def find_conflicting_name(document_name) -> str | None:
+def find_conflicting_name(user_id, document_name) -> str | None:
     """
-    Return the existing registry name that differs from `document_name`
-    only in letter case, or None if there is no such entry -- whether
-    because nothing matches at all, or because the only match is an
-    exact, byte-identical name (which is not a case conflict; that's
-    handled by the ordinary owner-check re-upload path).
+    Return the name of one of `user_id`'s documents that differs from
+    `document_name` only in letter case, or None -- whether nothing matches
+    or the only match is the exact same name (a plain re-upload, not a
+    conflict). Other users' documents never count.
     """
 
-    with _lock:
-        registry = _load_registry()
+    names = [doc["name"] for doc in get_documents(user_id)]
 
-    if document_name in registry:
+    if document_name in names:
         return None
 
     # .casefold(), not .lower(): "Straße".lower() == "straße" (the
@@ -150,40 +101,50 @@ def find_conflicting_name(document_name) -> str | None:
     # guard compares names (document_service._reserve_for_processing).
     folded = document_name.casefold()
 
-    for existing_name in registry:
+    for existing_name in names:
         if existing_name.casefold() == folded:
             return existing_name
 
     return None
 
 
-def get_document_owner(document_name) -> str | None:
-    """
-    Return the `sub` of the user who (last) uploaded `document_name`, or
-    None if it isn't registered or predates ownership tracking (a legacy
-    entry with no `uploaded_by`).
-    """
-
-    with _lock:
-        registry = _load_registry()
-
-    return registry.get(document_name, {}).get("uploaded_by")
-
-
 def set_active_document(user_id: str, document_name: str) -> None:
 
-    with _lock:
-
-        active_documents = _load_active_documents()
-        active_documents[user_id] = document_name
-        _save_active_documents(active_documents)
+    update_json(get_store(), ACTIVE_KEY, lambda active: active.__setitem__(user_id, document_name))
 
     logger.debug("Active document for %s set to %s", user_id, document_name)
 
 
 def get_active_document(user_id: str) -> str | None:
+    """The user's active document, only while it is still one of theirs."""
 
-    with _lock:
-        active_documents = _load_active_documents()
+    active_documents = _load_active_documents()
+    registry = _load_registry()
 
-    return active_documents.get(user_id)
+    name = active_documents.get(user_id)
+
+    return name if name is not None and _key(user_id, name) in registry else None
+
+
+def remove_document(user_id: str, document_name: str) -> bool:
+    """Drop `user_id`'s `document_name` from the registry, and from the
+    user's active-document pointer if it is that one. False if they have no
+    such document. Files and vectors are removed by the delete route."""
+
+    store = get_store()
+    key = _key(user_id, document_name)
+
+    removed = update_json(store, REGISTRY_KEY, lambda registry: registry.pop(key, None) is not None)
+
+    if not removed:
+        return False
+
+    def forget(active):
+        if active.get(user_id) == document_name:
+            del active[user_id]
+
+    update_json(store, ACTIVE_KEY, forget)
+
+    logger.info("Document removed from registry: %s", document_name)
+
+    return True

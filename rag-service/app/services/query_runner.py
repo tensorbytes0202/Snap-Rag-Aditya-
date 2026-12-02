@@ -146,6 +146,7 @@ def run_retrieval(
     active_document: str | None = None,
     on_step=None,
     *,
+    owner_key: str,
     plan: dict | None = None,
     extra_queries=(),
     wide: bool = False,
@@ -156,7 +157,10 @@ def run_retrieval(
     The keyword arguments are for a fresh search when the confidence check wants
     more evidence than the current ranking holds (see abrag): `plan` reuses an
     earlier plan, `extra_queries` adds search queries, `wide` searches twice as
-    deep, reads more passages and adds a HyDE passage."""
+    deep, reads more passages and adds a HyDE passage.
+
+    `owner_key` (required) scopes every search -- dense and BM25 -- to that
+    user's own documents."""
 
     step = on_step or (lambda message, **detail: None)
 
@@ -191,7 +195,8 @@ def run_retrieval(
 
         # HyDE (short questions only) widens the dense search, never BM25.
         dense = retrieve_chunks(
-            [subquery, pipeline["hyde"]] if pipeline["hyde"] else [subquery], metadata, config
+            [subquery, pipeline["hyde"]] if pipeline["hyde"] else [subquery], metadata, config,
+            owner_key=owner_key,
         )
 
         if active_document:
@@ -210,6 +215,7 @@ def run_retrieval(
                 query=subquery,
                 document_name=metadata.get("document_name"),
                 top_k=config["bm25_top_k"],
+                owner_key=owner_key,
             )
             if not active_document or _document(chunk) == active_document
         ]

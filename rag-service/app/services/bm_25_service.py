@@ -47,7 +47,7 @@ def _build_bm25(chunks):
     return bm25
 
 
-def stage_bm25_index(document_name, chunks) -> str:
+def stage_bm25_index(owner_key, document_name, chunks) -> str:
     """
     Build a BM25 index and stage it (write to a temp file) WITHOUT
     replacing document_name's current index yet -- part of the
@@ -59,11 +59,11 @@ def stage_bm25_index(document_name, chunks) -> str:
 
     bm25 = _build_bm25(chunks)
 
-    return stage_index(document_name, bm25, chunks)
+    return stage_index(owner_key, document_name, bm25, chunks)
 
 
-def commit_bm25_index(tmp_path: str, document_name: str) -> None:
-    commit_index(tmp_path, document_name)
+def commit_bm25_index(tmp_path: str, owner_key: str, document_name: str) -> None:
+    commit_index(tmp_path, owner_key, document_name)
 
 
 def discard_bm25_index(tmp_path: str) -> None:
@@ -77,11 +77,15 @@ def bm25_search(
 
     document_name,
 
-    top_k=10
+    top_k=10,
+
+    *,
+
+    owner_key,
 
 ):
 
-    data = load_index(document_name)
+    data = load_index(owner_key, document_name)
 
     if data is None:
         return []
@@ -93,7 +97,7 @@ def bm25_search(
 
         bm25 = _build_bm25(chunks)
 
-        commit_index(stage_index(document_name, bm25, chunks), document_name)
+        commit_index(stage_index(owner_key, document_name, bm25, chunks), owner_key, document_name)
 
     tokens = tokenize(query)
 

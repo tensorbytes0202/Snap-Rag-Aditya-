@@ -313,7 +313,7 @@ class Pipeline:
 
     def __init__(self):
         self.found = retrieval(passages=8, limit=3)
-        self.retrievals, self.memory, self.cache = [], None, {}
+        self.retrievals, self.memory, self.cache, self.owner_keys = [], None, {}, []
 
 
 @pytest.fixture
@@ -321,7 +321,8 @@ def pipeline(monkeypatch, llm, fake_embed):
 
     state = Pipeline()
 
-    def run_retrieval(question, active_document=None, **overrides):
+    def run_retrieval(question, active_document=None, *, owner_key, **overrides):
+        state.owner_keys.append(owner_key)
         state.retrievals.append(overrides)
         return state.found
 
@@ -338,7 +339,7 @@ def pipeline(monkeypatch, llm, fake_embed):
 
 
 def test_a_confident_answer_reads_one_batch(pipeline, llm):
-    response = query_service.process_query("What is X?", "d.pdf")
+    response = query_service.process_query("What is X?", "d.pdf", user_id="u")
 
     assert response["answer"] == "passage 0 about negligence" and response["followup_questions"] == ["one?", "two?", "three?"]
     assert response["confidence"] >= settings.STOP_CONFIDENCE and [a["strategy"] for a in response["attempts"]] == ["initial"]
@@ -352,7 +353,7 @@ def test_a_weak_answer_reads_a_deeper_batch_and_the_better_one_wins(pipeline, ll
     llm.rules = [r for r in llm.rules if r[0] != "expert RAG verification"]
     llm.reply("expert RAG verification", lambda prompt: json.dumps(next(replies)))
 
-    response = query_service.process_query("What is X?", "d.pdf")
+    response = query_service.process_query("What is X?", "d.pdf", user_id="u")
 
     assert [a["strategy"] for a in response["attempts"]] == ["initial", "deeper"]
     assert [a["passages"] for a in response["attempts"]] == [3, 5]
@@ -363,7 +364,7 @@ def test_a_weak_answer_reads_a_deeper_batch_and_the_better_one_wins(pipeline, ll
 def test_nothing_found_returns_the_failure_response(pipeline):
     pipeline.found = retrieval(passages=0)
 
-    assert query_service.process_query("q", "d.pdf")["verification"] == "FAILED"
+    assert query_service.process_query("q", "d.pdf", user_id="u")["verification"] == "FAILED"
 
 
 def test_memory_is_fused_into_the_context_the_llm_reads(pipeline, llm):
@@ -371,7 +372,7 @@ def test_memory_is_fused_into_the_context_the_llm_reads(pipeline, llm):
                        "state_text": "\n\nCONVERSATION STATE (x):\n- User stated (turn 1): deadline is 15 November",
                        "candidates": [{"text": "Router-2 uses 50.50.50.1", "source": "snapshot"}]}
 
-    response = query_service.process_query("q", "d.pdf", session=("u", "c"))
+    response = query_service.process_query("q", "d.pdf", session=("u", "c"), user_id="u")
 
     prompt = llm.calls_matching("Advanced RAG Assistant")[0]
 
@@ -380,12 +381,12 @@ def test_memory_is_fused_into_the_context_the_llm_reads(pipeline, llm):
 
 
 def test_chat_queries_are_not_cached_but_plain_ones_are(pipeline):
-    query_service.process_query("Same question", "d.pdf")
-    query_service.process_query("Same question", "d.pdf")
+    query_service.process_query("Same question", "d.pdf", user_id="u")
+    query_service.process_query("Same question", "d.pdf", user_id="u")
     assert len(pipeline.retrievals) == 1                          # the second came from the cache
 
-    query_service.process_query("Same question", "d.pdf", session=("u", "c"))
-    query_service.process_query("Same question", "d.pdf", session=("u", "c"))
+    query_service.process_query("Same question", "d.pdf", session=("u", "c"), user_id="u")
+    query_service.process_query("Same question", "d.pdf", session=("u", "c"), user_id="u")
     assert len(pipeline.retrievals) == 3
 
 
@@ -395,4 +396,4 @@ def test_an_llm_outage_while_checking_surfaces_to_the_route(pipeline, llm):
     from app.core.exceptions import LLMProviderError
 
     with pytest.raises(LLMProviderError):
-        query_service.process_query("q", "d.pdf")
+        query_service.process_query("q", "d.pdf", user_id="u")

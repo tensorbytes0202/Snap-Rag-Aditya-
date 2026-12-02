@@ -19,6 +19,7 @@ in progress (field: NLP / information retrieval; RAG with long-term conversation
 ## Contents
 
 - [Why](#why)
+- [System architecture](#system-architecture)
 - [How it works](#how-it-works)
 - [What is novel](#what-is-novel)
 - [Project status](#project-status)
@@ -46,6 +47,15 @@ SnapRAG keeps old turns in two forms:
 |---|---|---|
 | **Cold archive** | every turn, verbatim | append-only, never rewritten |
 | **Hot snapshot** | facts, entities, decisions, open questions, with document/page anchors | small, lossy, immutable, hash-chained |
+
+## System architecture
+
+The current system includes the Next.js web app, FastAPI RAG service, per-user document
+and conversation storage, and the research memory pipeline. The end-to-end component
+diagram, implementation map, metric definitions, latest persisted benchmark results, and
+known evidence gaps are documented in
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Benchmark result history is in
+[`SnapRAG_Benchmark_Results.md`](SnapRAG_Benchmark_Results.md).
 
 ---
 
@@ -170,6 +180,7 @@ related work and paper outline are in [`SNAPRAG_PLAN.md`](SNAPRAG_PLAN.md).
 | 5 | Conversation state (memory updater) + session hand-off | done |
 | 6 | Long-conversation benchmark harness: baselines, ladder, ablations, scoring | done; full runs pending |
 | 7 | Automated tests (no network needed) | done |
+| 8 | Next.js web app, owner-scoped service calls, and local ObjectStore abstraction | implemented; hosted R2 and operational metrics export remain future work |
 
 ---
 
@@ -198,7 +209,16 @@ conversations at higher compression (Phase 6).
 
 ```
 .
-├── rag-service/                 FastAPI backend (port 8003)
+├── frontend/                    Next.js web app (App Router, TypeScript, Tailwind, shadcn/ui)
+│   ├── app/                     pages: (marketing) landing, (auth), (dashboard) chat/library/..., api/
+│   ├── components/              chat, sidebar (app), documents, memory, settings, usage, ui
+│   ├── lib/ services/ hooks/    server helpers, the FastAPI client (services/rag.ts), browser API client
+│   ├── prisma/                  PostgreSQL schema + migrations
+│   └── proxy.ts                 optimistic redirect for signed-out visitors
+├── docker-compose.yml           PostgreSQL (and, with --profile infra, Qdrant + Redis)
+├── .env.example                 every environment variable, with placeholders
+├── legacy/streamlit_app.py      the original Streamlit UI, kept until the web app is signed off
+├── rag-service/                 FastAPI backend (port 8001)
 │   ├── main.py                  app entry point
 │   ├── dev_token.py             prints a development access token
 │   ├── app/
@@ -280,7 +300,127 @@ LANGSMITH_API_KEY=your-langsmith-key
 LANGSMITH_PROJECT=snaprag
 ```
 
-`.env` is git-ignored. Never commit real keys.
+`.env` is git-ignored. Never commit real keys. `.env.example` lists every variable.
+
+### Hosted services (Neon, Qdrant Cloud, Upstash)
+
+Each service is chosen by its variables; leave the hosted ones empty to use the local one.
+Nothing in `docker-compose.yml` is required when all three are hosted.
+
+**Neon (PostgreSQL)**: in the Neon console open *Connect* and copy both strings into
+`frontend/.env` and `frontend/.env.local`. `DATABASE_URL` is the pooled one (host contains
+`-pooler`) with `?sslmode=require&pgbouncer=true&connect_timeout=15`; `DIRECT_URL` is the
+direct one (no `-pooler`) with `?sslmode=require`. Migrations go over `DIRECT_URL` because
+PgBouncer cannot run them:
+
+```powershell
+cd frontend
+npx prisma migrate deploy      # apply the existing migrations (production / hosted)
+npx prisma migrate dev         # only when you change schema.prisma locally
+```
+
+**Qdrant Cloud**: create a cluster, then set `QDRANT_URL=https://<cluster>:6333` and
+`QDRANT_API_KEY` in the root `.env`. When `QDRANT_URL` is empty, `QDRANT_HOST`/`QDRANT_PORT`
+are used.
+
+**Upstash Redis**: copy the `rediss://` URL (TLS) into `REDIS_URL`. When it is empty,
+`REDIS_HOST`/`REDIS_PORT`/`REDIS_DB` are used. The cache is optional: if Redis is down the
+service skips it (fail-open). A Redis shared with another project is safe: every key starts
+with `REDIS_KEY_PREFIX` (default `snaprag:`), clearing the answer cache deletes only
+`snaprag:answer_cache:*`, and nothing runs `FLUSHDB`/`FLUSHALL`. Upstash has a single
+database, so `REDIS_DB` does not apply to it.
+
+**Documents belong to a user.** A document is identified by (owner, filename): two users can each
+upload a `report.pdf`. Every vector carries an `owner_key`, every Qdrant operation filters on it,
+and the registry, BM25 index, stored PDF and answer cache are keyed by it too. Data written before
+this change (no `owner_key`) is not visible to the app; it is left untouched on disk and in Qdrant
+until it is migrated, and the old `document_registry.json` is no longer read (the registry now
+lives in `document_registry_v2.json`).
+
+**Storage.** Everything the service persists to files goes through one `ObjectStore` interface
+(`rag-service/app/storage/`): PDFs, BM25 indexes, the document registry, chat logs, memory snapshots
+and guest counters. The only backend today is a local folder (`STORAGE_BACKEND=local`);
+Cloudflare R2 is **not** implemented or activated. Snapshots are written create-only and checked
+against their hash chain; chat logs are append-only with event ids so a retry never duplicates a
+turn; a failing store is reported (HTTP 503), never read as an empty conversation. Data from before
+owner scoping is left untouched and unreachable; `python -m app.tools.legacy_preview` lists it
+(read-only) and flags records whose owner is unknown. See [docs/STORAGE.md](docs/STORAGE.md).
+
+Vectors are not migrated between Qdrant instances: documents must be uploaded again after
+pointing at a new cluster. Cached keys written before the prefix existed (`answer_cache:*`,
+`embedding:*`) are no longer read; they expire or can be removed by hand.
+
+---
+
+## Web app (Next.js)
+
+The web app replaces the Streamlit UI. Next.js owns accounts, conversations, messages,
+settings and document metadata (PostgreSQL via Prisma); the FastAPI service stays the
+only place that does retrieval, generation, verification and memory.
+
+```
+Browser ──► Next.js :3000 ──► PostgreSQL        users, conversations, messages,
+              │                                  documents, settings, feedback
+              │  server-side only: a 5-minute JWT (sub = user id)
+              ▼
+            FastAPI :8001 ──► Qdrant (vectors)   unchanged RAG + memory engine
+                          └─► Redis (cache)
+```
+
+Two things to know:
+
+- **One source of truth per thing.** PostgreSQL holds what the UI shows. The service keeps
+  its own append-only turn log and snapshot files because the memory engine needs them;
+  `Conversation.backendChatId` links the two. Editing or regenerating a message changes
+  the UI history, but the service's log is append-only by design, so the earlier turn
+  stays in its record.
+- **Isolation.** Next.js mints the service token on the server, with the signed-in user's
+  id, so the service's per-user document and chat isolation applies. The service searches
+  the whole collection when no document is active, so the web app never sends a question
+  without one of the user's own indexed documents.
+
+### 1. Database
+
+```powershell
+copy .env.example .env          # then fill it in (see below)
+docker compose up -d postgres   # PostgreSQL on localhost:5433
+```
+
+### 2. Frontend environment
+
+Copy `frontend/.env.example` to `frontend/.env.local` and fill it in. The Prisma CLI reads
+only `frontend/.env`, so put `DATABASE_URL` and `DIRECT_URL` there too.
+
+| Variable | Purpose |
+|---|---|
+| `DATABASE_URL` | Runtime Postgres connection (Neon: the pooled string) |
+| `DIRECT_URL` | Used only by `prisma migrate` (Neon: the direct string; local: same as `DATABASE_URL`) |
+| `SESSION_SECRET` | Signs the login cookie, 32+ chars, different from `JWT_SECRET_KEY` |
+| `JWT_SECRET_KEY`, `JWT_ALGORITHM` | Must equal the root `.env` values |
+| `RAG_SERVICE_URL` | FastAPI base URL, called server-side only |
+| `APP_URL` | Public base URL for password-reset links; required in production |
+| `NEXT_PUBLIC_APP_NAME` | The only variable sent to the browser |
+
+Generate secrets with `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
+Everything except `NEXT_PUBLIC_APP_NAME` stays on the server.
+
+### 3. Run
+
+```powershell
+cd frontend
+npm install
+npx prisma migrate deploy        # create the tables (uses DIRECT_URL)
+npm run dev                      # http://localhost:3000 (Next picks the next free port if it is taken)
+```
+
+Start the backend (below) on port 8001 in another terminal. Sign up, upload a PDF in the
+Library (or with the paperclip in the chat), and ask.
+
+Pages: `/` landing, `/login`, `/signup`, `/forgot-password`, `/chat`, `/library`,
+`/history`, `/memory`, `/settings`, `/usage`.
+
+Password reset has no email provider yet: the link is written to the Next.js server log
+and, outside production only, shown on the page.
 
 ---
 
@@ -288,11 +428,11 @@ LANGSMITH_PROJECT=snaprag
 
 Start the LLM endpoint first, then the services below, each in its own terminal.
 
-**Backend** (port 8003):
+**Backend** (port 8001 for the web app; any port works if you set `RAG_SERVICE_URL`):
 
 ```powershell
 cd rag-service
-..\venv\Scripts\uvicorn.exe main:app --port 8003 --reload
+..\venv\Scripts\uvicorn.exe main:app --port 8001 --reload
 ```
 
 Run only one backend at a time. Two on the same port serve requests unpredictably.
@@ -347,6 +487,14 @@ All endpoints except `GET /` and `POST /auth/guest` need `Authorization: Bearer 
 | GET | `/chats/{id}/messages` | the chat's recorded turns |
 | GET | `/chats/{id}/memory` | the chat's CIS log, snapshots and conversation state |
 | GET | `/chats/{id}/handoff` | where the conversation stands (resume document) |
+| DELETE | `/chats/{id}` | delete a chat: turn log, snapshots, CIS log, conversation state *(added for the web app)* |
+| GET | `/documents/{name}/file` | the stored PDF, owner only, for preview *(added)* |
+| DELETE | `/documents/{name}` | remove a document: registry entry, vectors, BM25 index, PDF; owner only *(added)* |
+
+The `citations` event of `/query/stream` (and `revised`) also carries `sources`: the
+retrieved passages with their text and vector/BM25/rerank scores *(added; clients that
+only read `citations` are unaffected)*. `CORS_ORIGINS` (comma separated) sets the origins
+allowed to call the service from a browser.
 
 Query body: `{"question": "...", "chat_id": "<optional>"}`. Without `chat_id` nothing is
 stored and no memory is used. With it, the `/query` response includes `retrieved_memory`

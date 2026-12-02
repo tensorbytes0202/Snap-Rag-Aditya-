@@ -36,7 +36,7 @@ DEFAULT_MODEL = settings.LLM_MODEL
 # up to LLM_MAX_RETRIES. The timeout must comfortably exceed one slow request.
 # ==========================================================
 
-_client = None
+_clients: dict = {}
 
 # Requests started in the last minute, for LLM_REQUESTS_PER_MINUTE (the free
 # Gemini tier allows 15 a minute per model; going over fails the request).
@@ -89,21 +89,33 @@ def _retry_delay(exc: Exception, attempt: int) -> float | None:
     return None
 
 
-def _get_client():
+def _endpoint(provider: str):
+    """(base_url, api_key, default_model, is_gateway) for a provider name."""
 
-    global _client
+    if provider == "gateway":
+        return settings.LLM_GATEWAY_URL, settings.LLM_GATEWAY_TOKEN, settings.LLM_MODEL, True
 
-    if _client is None:
+    if provider == "llamacpp":
+        return settings.LLAMACPP_URL, settings.LLAMACPP_API_KEY, settings.LLAMACPP_MODEL, False
+
+    raise LLMProviderError(f"unknown LLM provider {provider!r}")
+
+
+def _get_client(provider: str = "gateway"):
+
+    if provider not in _clients:
+
+        base_url, api_key, _, _ = _endpoint(provider)
 
         try:
             # wrap_openai makes every chat.completions call show up as
             # a child run (prompt, response, tokens, latency) of
             # whichever @traceable function is running. It is a no-op
             # when LANGSMITH_TRACING is not enabled.
-            _client = wrap_openai(
+            _clients[provider] = wrap_openai(
                 OpenAI(
-                    api_key=settings.LLM_GATEWAY_TOKEN,
-                    base_url=settings.LLM_GATEWAY_URL,
+                    api_key=api_key,
+                    base_url=base_url,
                     timeout=settings.LLM_REQUEST_TIMEOUT_SECONDS,
                     max_retries=0,           # retries are made in chat(), so each one passes the request-rate limit
                 )
@@ -111,7 +123,7 @@ def _get_client():
         except Exception as exc:
             raise LLMProviderError(str(exc)) from exc
 
-    return _client
+    return _clients[provider]
 
 
 # ==========================================================
@@ -123,10 +135,15 @@ def chat(
     stream=False,
     temperature=0,
     model=None,
+    provider=None,
     **kwargs
 ):
+    """`provider` picks the back-end for this call (default: settings.LLM_PROVIDER)."""
 
-    model_name = model or DEFAULT_MODEL
+    provider = provider or settings.LLM_PROVIDER
+    _, _, provider_model, is_gateway = _endpoint(provider)
+
+    model_name = model or (DEFAULT_MODEL if is_gateway else provider_model)
 
     # Reasoning effort is gemini-specific. An empty string means
     # "don't send the parameter" -- some models (e.g. a "minimal"
@@ -135,18 +152,19 @@ def chat(
     # resolves to.
     reasoning_kwargs = {}
 
-    if settings.LLM_REASONING_EFFORT:
+    if is_gateway and settings.LLM_REASONING_EFFORT:
         reasoning_kwargs["reasoning_effort"] = settings.LLM_REASONING_EFFORT
 
     record_llm_call("stream" if stream else "chat")
 
     for attempt in range(settings.LLM_MAX_RETRIES + 1):
 
-        _wait_for_slot()
+        if is_gateway:
+            _wait_for_slot()
 
         try:
 
-            client = _get_client()
+            client = _get_client(provider)
 
             completion = client.chat.completions.create(
                 model=model_name,

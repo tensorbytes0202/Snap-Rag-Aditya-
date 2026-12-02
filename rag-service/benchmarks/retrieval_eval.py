@@ -45,6 +45,7 @@ def counted_chat(*a, **k):
 
 # Every module imported `chat` by name, so patch them all.
 from app.services.query_runner import run_retrieval
+from benchmarks.owner import DOC_OWNER_KEY
 
 for module in list(sys.modules.values()):
     if getattr(module, "__name__", "").startswith("app.") and getattr(module, "chat", None) is _real_chat:
@@ -58,7 +59,7 @@ hit_total = need_total = 0
 for item in spec["questions"]:
     calls["n"] = 0
     started = time.time()
-    found = run_retrieval(item["question"], spec["document"])
+    found = run_retrieval(item["question"], spec["document"], owner_key=DOC_OWNER_KEY)
     seconds = time.time() - started
 
     pages = sorted({chunk["page"] for chunk in found.top_chunks if chunk.get("page")})

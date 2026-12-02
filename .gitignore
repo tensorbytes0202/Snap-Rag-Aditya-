@@ -39,3 +39,4 @@ rag-service/benchmarks/results/*.err
 rag-service/benchmarks/results/*.tmp
 rag-service/benchmarks/results/memqa_smoke.json
 rag-service/benchmarks/data/
+.playwright-mcp/

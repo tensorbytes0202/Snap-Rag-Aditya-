@@ -1,0 +1,55 @@
+# Local infrastructure for SnapRAG.
+#
+#   docker compose up -d postgres            # just the app database
+#   docker compose --profile infra up -d     # + Qdrant and Redis
+#
+# If you already run Qdrant on :6333 and Redis on :6379 (for example the
+# snaprag-qdrant / snaprag-redis containers), start only `postgres`.
+#
+# Everything here is optional. With hosted services (Neon, Qdrant Cloud,
+# Upstash) none of it is needed: set DATABASE_URL / QDRANT_URL / REDIS_URL
+# instead and do not start the matching container.
+#
+# The Next.js app (frontend/) and the FastAPI RAG service (rag-service/) run
+# on the host during development; see README.md.
+
+name: snaprag
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-snaprag}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-snaprag}
+    ports:
+      # 5433 on the host so it does not clash with another local Postgres.
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - snaprag_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-snaprag} -d ${POSTGRES_DB:-snaprag}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  qdrant:
+    profiles: ["infra"]
+    image: qdrant/qdrant:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6333:6333"
+    volumes:
+      - snaprag_qdrant:/qdrant/storage
+
+  redis:
+    profiles: ["infra"]
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6379:6379"
+
+volumes:
+  snaprag_pg:
+  snaprag_qdrant:

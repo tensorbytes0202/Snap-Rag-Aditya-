@@ -1,12 +1,13 @@
 import hashlib
 import os
-import time
 import uuid
 
 import fitz
 
 from app.core.config import settings
 from app.core.logger import logger
+from app.services.document_paths import raw_pdf_key
+from app.storage import StorageDenied, get_store
 
 
 def count_pages(content: bytes) -> int:
@@ -150,7 +151,8 @@ def _truncate_utf8(text: str, max_bytes: int) -> str:
 
 def save_pdf_to_temp(content: bytes) -> str:
     """
-    Write `content` to a short, uuid-named temp file under raw/, and
+    Write `content` to a short, uuid-named temp file under the scratch
+    folder (settings.TMP_DIR, local and never persistent), and
     validate that it looks like a PDF.
 
     The temp name is derived only from a uuid -- never from the
@@ -167,7 +169,7 @@ def save_pdf_to_temp(content: bytes) -> str:
     first PDF_HEADER_SEARCH_WINDOW bytes, as the spec allows.
     """
 
-    upload_dir = settings.RAW_DATA_PATH
+    upload_dir = settings.TMP_DIR
 
     os.makedirs(upload_dir, exist_ok=True)
 
@@ -200,39 +202,27 @@ class PDFFileLockedError(Exception):
         super().__init__(f"{filename!r} is open in another program.")
 
 
-# Antivirus scanners and indexers often hold a new file for a moment,
-# so a few short retries cover those before blaming the user.
-_PUBLISH_RETRIES = 5
-_PUBLISH_RETRY_DELAY = 0.2
-
-
-def publish_pdf(tmp_path: str, filename: str) -> str:
+def publish_pdf(tmp_path: str, filename: str, owner_key: str) -> str:
     """
-    Atomically make `tmp_path` the current content of raw/<filename>,
-    replacing whatever was there before (or creating it, on a first
-    upload).
+    Atomically make the file at `tmp_path` the current stored PDF of the
+    owner's `filename`, replacing the previous one (or creating it, on a
+    first upload). Returns the object key.
 
-    A same-filesystem os.replace, so a reader of raw/<filename> -- the
-    preview route, or this same function racing a concurrent request
-    -- can only ever see the previous complete file or the new one,
-    never a partially written one.
+    The object store replaces atomically, so a reader -- the preview route, or
+    this same function racing a concurrent request -- only ever sees the
+    previous complete PDF or the new one, never a partial one.
     """
 
-    upload_dir = settings.RAW_DATA_PATH
+    key = raw_pdf_key(owner_key, filename)
 
-    os.makedirs(upload_dir, exist_ok=True)
+    with open(tmp_path, "rb") as f:
+        content = f.read()
 
-    file_path = os.path.join(upload_dir, filename)
-
-    for attempt in range(_PUBLISH_RETRIES):
-        try:
-            os.replace(tmp_path, file_path)
-            break
-        except PermissionError:
-            if attempt == _PUBLISH_RETRIES - 1:
-                raise PDFFileLockedError(filename)
-            time.sleep(_PUBLISH_RETRY_DELAY)
+    try:
+        get_store().put(key, content)
+    except StorageDenied:
+        raise PDFFileLockedError(filename)
 
     logger.info(f"PDF published: {filename}")
 
-    return file_path
+    return key

@@ -24,6 +24,7 @@ import logging
 from langsmith import traceable
 
 from app.core.config import settings
+from app.core.identity import owner_key as owner_key_of
 from app.prompts.reconstruction_prompt import (
     build_judge_prompt,
     build_reconstruct_prompt,
@@ -51,7 +52,7 @@ def _model() -> str | None:
 # Evidence: the document pages a snapshot is anchored to
 # ==========================================================
 
-def load_evidence(snapshot: dict) -> dict:
+def load_evidence(snapshot: dict, owner_key: str) -> dict:
     """{(document, page): text} for the snapshot's anchor pages, in the
     order its facts cite them, capped at EVIDENCE_MAX_CHARS."""
 
@@ -65,7 +66,7 @@ def load_evidence(snapshot: dict) -> dict:
     texts = {}
 
     for document in dict.fromkeys(document for document, _ in wanted):
-        pages = get_page_texts(document, [page for doc, page in wanted if doc == document])
+        pages = get_page_texts(document, [page for doc, page in wanted if doc == document], owner_key=owner_key)
         texts.update({(document, page): text for page, text in pages.items()})
 
     evidence, used = {}, 0
@@ -159,7 +160,7 @@ def recall(user_id: str, chat_id: str, snapshot: dict, question: str | None = No
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}")
 
-    evidence = {} if mode == "snapshot" else load_evidence(snapshot)
+    evidence = {} if mode == "snapshot" else load_evidence(snapshot, owner_key_of(user_id))
 
     sentences = reconstruct(snapshot, evidence, question)
 

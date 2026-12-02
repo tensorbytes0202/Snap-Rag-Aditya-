@@ -24,6 +24,7 @@ import logging
 logging.disable(logging.CRITICAL)
 
 from app.services import answering, query_service
+from benchmarks.owner import DOC_OWNER_USER
 
 seen = {}
 _generate = answering.generate_answer
@@ -55,7 +56,7 @@ for item in spec["questions"]:
         continue
 
     started = time.time()
-    response = query_service.process_query(item["question"], spec["document"])
+    response = query_service.process_query(item["question"], spec["document"], user_id=DOC_OWNER_USER)
     seconds = time.time() - started
 
     answer = response["answer"]

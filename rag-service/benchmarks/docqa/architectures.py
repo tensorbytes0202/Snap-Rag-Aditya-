@@ -43,6 +43,7 @@ from app.services.metadata_parser import extract_metadata
 from app.services.query_planner import fallback_subqueries, guess_query_type, plan_query
 from app.services.query_router import get_retrieval_config
 from app.services.query_runner import Retrieval, run_retrieval
+from benchmarks.owner import DOC_OWNER_KEY
 from app.services.reranker_services import rerank_chunks
 from app.services.retrieval_pipeline import retrieve_chunks
 from app.services.rrf_service import rrf_fusion
@@ -120,12 +121,12 @@ def _unique(chunks):
 
 def _dense(question, document, k):
 
-    return retrieve_chunks([question], {"document_name": document, "page": None}, {"dense_top_k": k})
+    return retrieve_chunks([question], {"document_name": document, "page": None}, {"dense_top_k": k}, owner_key=DOC_OWNER_KEY)
 
 
 def _bm25(question, document, k):
 
-    return [{**chunk, "bm25_score": float(score)} for chunk, score in bm25_search(question, document, k)]
+    return [{**chunk, "bm25_score": float(score)} for chunk, score in bm25_search(question, document, k, owner_key=DOC_OWNER_KEY)]
 
 
 def _hybrid(question, document):
@@ -267,7 +268,7 @@ def _adaptive(question, document, offline=False, plan=None):
     and the answer cache (a single-turn question has none of them). With a `plan`
     the intent routing is replaced by that fixed plan."""
 
-    found = run_retrieval(question, document, plan=plan)
+    found = run_retrieval(question, document, plan=plan, owner_key=DOC_OWNER_KEY)
 
     if offline:
         return {"answer": None, "chunks": found.top_chunks, "context": found.top_context}
@@ -285,7 +286,7 @@ def _adaptive(question, document, offline=False, plan=None):
     best, _ = run_batches(
         question,
         first,
-        lambda **overrides: run_retrieval(question, document, **overrides),
+        lambda **overrides: run_retrieval(question, document, owner_key=DOC_OWNER_KEY, **overrides),
         deeper_attempt,
     )
 
@@ -318,7 +319,7 @@ def _retrieval_only(plan_for):
     """SnapRAG's retrieval alone (nothing is answered): to see what its planner and HyDE do to the pages read."""
 
     def run(question, document, offline=False):
-        found = run_retrieval(question, document, plan=plan_for(question))
+        found = run_retrieval(question, document, plan=plan_for(question), owner_key=DOC_OWNER_KEY)
         return {"answer": None, "chunks": found.top_chunks, "context": found.top_context}
 
     return run

@@ -94,13 +94,14 @@ def build_demo_chat() -> tuple[str, str]:
 
     from app.services import session_store
     from app.services.query_service import process_query
+    from benchmarks.owner import DOC_OWNER_USER
     from app.services.snapshot_engine import create_snapshot
 
     user, chat_id = "benchmark", session_store.create_chat("benchmark")
 
     for question in DEMO_TURNS:
         history = session_store.get_turns(user, chat_id)[-settings.HISTORY_TURNS:]
-        response = with_retry(lambda: process_query(question, DEMO_DOCUMENT, history))
+        response = with_retry(lambda: process_query(question, DEMO_DOCUMENT, history, user_id=DOC_OWNER_USER))
         if response is None:
             sys.exit("LLM unavailable while building the demo chat; try again later.")
         verification = response.get("verification")
@@ -144,6 +145,7 @@ def evaluate(user: str, chat_id: str, probes: list[str], judge_model: str) -> di
 
     from app.prompts.reconstruction_prompt import render_archive, render_evidence
     from app.services.llm_provider import chat
+    from app.core.identity import owner_key as owner_key_of
     from app.services.reconstruction import MODES, judge, load_evidence, recall
     from app.services.session_store import get_turns
     from app.services.snapshot_store import list_snapshots
@@ -160,7 +162,7 @@ def evaluate(user: str, chat_id: str, probes: list[str], judge_model: str) -> di
 
         snapshot = best_snapshot(snapshots, question, get_turns(user, chat_id))
         archive = [t for t in get_turns(user, chat_id) if snapshot["from_turn"] <= t["turn"] <= snapshot["to_turn"]]
-        truth = render_archive(archive) + "\n\n" + render_evidence(load_evidence(snapshot))
+        truth = render_archive(archive) + "\n\n" + render_evidence(load_evidence(snapshot, owner_key_of(user)))
 
         def reference_facts():
             reply = chat([{"role": "user", "content": REFERENCE_PROMPT.format(

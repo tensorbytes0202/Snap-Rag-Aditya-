@@ -141,9 +141,15 @@ def test_snapshots_are_hash_chained_immutable_and_indexed(llm, fake_embed, qdran
     assert first["meta"]["compression"] > 0
     assert len(qdrant.collections[settings.SNAPSHOT_COLLECTION]) == 2
 
-    # Written once: saving the same snapshot again must fail.
-    with pytest.raises(FileExistsError):
-        snapshot_store.save_snapshot(user, chat, first)
+    # Written once: saving the same snapshot again changes nothing, and a
+    # different snapshot under the same name is refused, never written over it.
+    snapshot_store.save_snapshot(user, chat, first)
+    assert snapshot_store.list_snapshots(user, chat) == [first, second]
+
+    from app.storage import StorageCorrupted
+    with pytest.raises(StorageCorrupted):
+        snapshot_store.save_snapshot(user, chat, {**first, "meta": {"tampered": True}})
+    assert snapshot_store.list_snapshots(user, chat) == [first, second]
 
 
 def test_state_hash_pins_the_content(llm, fake_embed, qdrant, chat_factory):

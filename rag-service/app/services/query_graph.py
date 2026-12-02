@@ -25,12 +25,13 @@ from langgraph.types import StreamWriter
 
 from app.core import metrics
 from app.core.config import settings
+from app.core.identity import owner_key as owner_key_of
 from app.services.abrag import run_batches
 from app.services.answering import check_answer, full_context, make_attempt, present_answer
 from app.services.generation_service import stream_answer
 from app.services.memory_retriever import finalize_memory, recall_memory
 from app.services.query_runner import run_retrieval
-from app.services.retrieval_pipeline import build_citations
+from app.services.retrieval_pipeline import build_citations, source_previews
 
 
 _log = logging.getLogger(__name__)
@@ -40,6 +41,7 @@ class State(TypedDict, total=False):
 
     question: str
     active_document: str | None
+    owner_key: str
     history: list
     session: tuple | None
     found: object
@@ -52,7 +54,7 @@ def retrieve(state: State, writer: StreamWriter):
     def on_step(message, **detail):
         writer({"type": "step", "message": message, **({"detail": detail} if detail else {})})
 
-    found = run_retrieval(state["question"], state.get("active_document"), on_step)
+    found = run_retrieval(state["question"], state.get("active_document"), on_step, owner_key=state["owner_key"])
 
     if not found.results:
         writer({"type": "error", "message": "No relevant information found in the selected document."})
@@ -63,7 +65,9 @@ def retrieve(state: State, writer: StreamWriter):
         return {}
 
     # Page anchors for the chat record (snapshots cite them later).
-    writer({"type": "citations", "citations": build_citations(found.sources)})
+    # `sources` (passage text and scores) is an addition for UIs that show the evidence;
+    # clients that only read `citations` are unaffected.
+    writer({"type": "citations", "citations": build_citations(found.sources), "sources": source_previews(found.sources)})
 
     return {"found": found}
 
@@ -152,7 +156,7 @@ def check(state: State, writer: StreamWriter):
         best, attempts = run_batches(
             question,
             first,
-            lambda **overrides: run_retrieval(question, state.get("active_document"), **overrides),
+            lambda **overrides: run_retrieval(question, state.get("active_document"), owner_key=state["owner_key"], **overrides),
             lambda deeper, strategy: make_attempt(question, deeper, state.get("memory"), state.get("history"), strategy),
         )
     except Exception as exc:
@@ -168,6 +172,7 @@ def check(state: State, writer: StreamWriter):
             "confidence": best.confidence,
             "signals": best.signals,
             "citations": build_citations(best.found.sources),
+            "sources": source_previews(best.found.sources),
             "attempts": attempts,
         })
 
@@ -189,13 +194,15 @@ _graph = (
 )
 
 
-def stream_query(question: str, active_document: str | None = None, history=None, session=None):
-    """`session` = (user_id, chat_id) of a chat, for memory recall."""
+def stream_query(question: str, active_document: str | None = None, history=None, session=None, *, user_id: str):
+    """`user_id` is whose documents are searched. `session` = (user_id,
+    chat_id) of a chat, for memory recall."""
 
     yield from _graph.stream(
         {
             "question": question,
             "active_document": active_document,
+            "owner_key": owner_key_of(user_id),
             "history": history or [],
             "session": session,
         },

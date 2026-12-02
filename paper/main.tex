@@ -23,7 +23,9 @@ When a conversation about documents outgrows the context window, assistants summ
 When old information is needed, text is reconstructed from the snapshot and \emph{every sentence is checked} against the snapshot, the pages it cites and the archive; only sentences that pass reach the prompt.
 A context-quality score decides when to snapshot, a turn-aware weight decides how much memory fits, the user's own statements are kept as a verified conversation state, and retrieval depth adapts to the question's intent.
 We release \bench{}, a scripted 80--100-turn document-QA conversation with memory probes at four distances, and a 75-question hard document-QA set.
-\todo{Fill last: on [LLM], probe accuracy of [X] versus [Y] for the best baseline at [Z] fewer prompt tokens; the verified reconstruction lowers unsupported memory claims from [A] to [B]; the paired differences with the intervals that are not marked as noise.}
+In the currently persisted single-repeat 80-turn run, full SnapRAG answered 17/24 probes correctly (12/18 memory probes), versus 6/23 (1/17) for no memory; intervals are wide.
+On the 75-question retrieval-only set, fixed-k SnapRAG context recall was 90.9\%, versus 91.4\% for hybrid reranking over ten passages, with no clear paired difference.
+End-to-end answer comparisons, the verification ladder, confidence calibration and repeated runs remain incomplete, so these results are preliminary.
 \end{abstract}
 
 \section{Introduction}
@@ -35,7 +37,7 @@ Old turns are kept twice: verbatim in an append-only archive, and as a small los
 
 \paragraph{Contributions.}
 \begin{enumerate}
-\item \textbf{Verified reconstruction} (C1): sentence-level verification of text rebuilt from a lossy snapshot against the snapshot, the anchored pages and an immutable archive, with a measured error rate of the verifier itself (Section~\ref{sec:method}, \ref{sec:results}).
+\item \textbf{Verified reconstruction} (C1): sentence-level verification of text rebuilt from a lossy snapshot against the snapshot, the anchored pages and an immutable archive, with an explicit audit protocol for estimating verifier errors (Section~\ref{sec:method}, \ref{sec:results}).
 \item \textbf{A snapshot trigger and memory weight} (C2): a context-quality score (grounding, coherence, contradiction, headroom) decides when to snapshot, and a turn-aware weight decides how much memory fits in the prompt.
 \item \textbf{A benchmark} (C3): \bench{}, a long document-QA conversation with page-cited answers, user-planted facts, corrections and four distance buckets, scored by fixed patterns.
 \item \textbf{Intent- and memory-aware adaptive retrieval} (C4): we build on AB-RAG~\cite{kamthan2026abrag} by letting the question's intent set the first batch and budget, counting verified memory as evidence, and not searching the documents for questions about the chat itself.
@@ -100,30 +102,70 @@ A script of 80--100 turns about a torts textbook mixes document questions (with 
 Seventy-five questions on a scanned novel were written by reading it: single facts, numbers, lists, questions that need facts from pages that are not neighbours, inference, and nine unanswerable or false-premise questions. Each answerable question lists the facts an answer needs (as patterns) and the gold pages; a validator checks every pattern against the PDF. Fourteen architectures answer the same questions over the same index and LLM: no retrieval; dense, BM25, hybrid and hybrid+cross-encoder pipelines; simplified re-implementations of HyDE, CRAG, Self-RAG (prompted, not the fine-tuned model), IRCoT, Adaptive-RAG and AB-RAG; and \sys{} with and without the adaptive batches. They are \emph{not} the authors' models or code.
 
 \section{Experimental Setup}
-\todo{LLM, embedder, reranker, chunk sizes, dates, seeds, commit: take from the generated run-settings table.} Temperature is 0. Proportions have exact (Clopper--Pearson) intervals; scores have bootstrap intervals; architectures are compared on the same questions with an exact sign test (right/wrong) or Wilcoxon test (scores), Holm-adjusted over the family of comparisons.
+The saved LongConv run uses gemini-3.1-flash-lite, seed 0, one repeat, and 80 turns over the torts textbook; the saved document-QA retrieval run uses 75 questions over a scanned novel and does not invoke an answer LLM. The answer pilot uses gemini-3.5-flash-lite, BAAI/bge-small-en-v1.5, cross-encoder/ms-marco-MiniLM-L-6-v2, parent/child chunk sizes 3000/800 characters, and temperature 0. The available end-to-end answer artifacts have uneven sample sizes, so we do not use them for a full architecture comparison. Proportions have exact (Clopper--Pearson) intervals; scores have bootstrap intervals; architectures are compared on the same questions with an exact sign test (right/wrong) or Wilcoxon test (scores), Holm-adjusted over the family of comparisons.
 
 \section{Results}\label{sec:results}
 \subsection{Long-conversation memory (\bench{})}
-\todo{Accuracy by variant and distance bucket; memory loss (near minus very far); tokens per turn. Insert generated tables and Figure~\ref{fig:distance}.}
+\bench{} has one saved 80-turn repeat (seed 0). One turn failed in each of \texttt{full} and \texttt{no\_memory}; probes whose source turn failed are excluded. Table~\ref{tab:longconv-current} reports the available probes using fixed-pattern scoring. Memory loss is near accuracy minus very-far accuracy.
+
+\begin{table}[t]
+\centering
+\scriptsize
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrrrrrr}
+\toprule
+Variant & All & Memory & Near & Mid & Far & Very far & Loss \\
+\midrule
+\texttt{full} & 17/24 (71\%) & 12/18 (67\%) & 3/4 (75\%) & 4/5 (80\%) & 4/5 (80\%) & 1/4 (25\%) & +50 pp \\
+\texttt{no\_memory} & 6/23 (26\%) & 1/17 (6\%) & 1/4 (25\%) & 0/4 (0\%) & 0/5 (0\%) & 0/4 (0\%) & +25 pp \\
+\texttt{archive} & 11/24 (46\%) & 5/18 (28\%) & 2/4 (50\%) & 1/5 (20\%) & 1/5 (20\%) & 1/4 (25\%) & +25 pp \\
+\bottomrule
+\end{tabular}
+}
+\caption{Persisted LongConv probe results; exact 95\% intervals are 49--87\% and 41--87\% for the full variant's all and memory probes, respectively; 10--48\% and 0--29\% for no-memory; and 26--67\% and 10--54\% for archive.}
+\label{tab:longconv-current}
+\end{table}
+
+For \texttt{full}, recall was 10/12, supersede 2/2, reference 0/4, absent 4/4 and trap 1/2. Mean per-turn provider usage was 34,662 input and 1,390 output tokens, 5.43 LLM calls and 115.4 active seconds (107.8 p95); document page hit was 100\%. The run produced 19 snapshots at 1.89$\times$ mean compression and 20 conversation-state items. This is one repeat with wide intervals and does not establish a reliable improvement.
 \IfFileExists{generated/longconv.tex}{\input{generated/longconv.tex}}{}
 
 \subsection{The verification ladder (C1)}
-\todo{Unsupported-claim rate and fact recall for snapshot, evidence, verify, archive; Figure~\ref{fig:ladder}; the verifier's false-accept and false-reject rates from the hand-labelled sample.}
+No complete, matched verification-ladder result or hand-labelled verifier audit is present in the current result artifacts. The earlier five-probe, approximately 1.5$\times$ compression demonstration is too small and too close to lossless to estimate unsupported-claim reduction or verifier error; we therefore report no ladder effect estimate.
 \IfFileExists{generated/ladder.tex}{\input{generated/ladder.tex}}{}
 
 \subsection{Document-QA architectures}
-\todo{Accuracy with exact intervals, fact score, retrieval recall, cost; paired comparison with Holm-adjusted p-values.}
+The complete 75-question artifact evaluates retrieval only. Table~\ref{tab:retrieval-current} reports context fact recall and gold-page hit; it does not measure answer accuracy.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{lrrr}
+\toprule
+Retriever & Context recall (95\% CI) & Gold-page hit & Pages read \\
+\midrule
+Dense top-5 & 81.2\% (74--88) & 57/66 (86.4\%) & 5 \\
+BM25 top-5 & 80.4\% (72--88) & 59/66 (89.4\%) & 5 \\
+Hybrid + reranker top-5 & 87.4\% (81--93) & 63/66 (95.5\%) & 5 \\
+Hybrid + reranker top-10 & 91.4\% (86--96) & 64/66 (97.0\%) & 10 \\
+SnapRAG fixed-$k$ & 90.9\% (85--96) & 63/66 (95.5\%) & 5 \\
+\bottomrule
+\end{tabular}
+\caption{Retrieval-only results on 75 document questions. The paired SnapRAG fixed-$k$ minus hybrid top-10 context-recall difference is $-0.5$ pp (95\% bootstrap interval $-4$ to $+3$), not a clear difference.}
+\label{tab:retrieval-current}
+\end{table}
+
+The saved end-to-end answer export is incomplete and unevenly sampled: the pilot has 30-question rows for SnapRAG but 75-question rows for some classical baselines, while the temporary full-run file has 49 hybrid top-5 rows and no matching SnapRAG rows. We do not report an answer-quality ranking from those artifacts.
 \IfFileExists{generated/docqa.tex}{\input{generated/docqa.tex}}{}
 
 \subsection{Calibration and ablations}
-\todo{Confidence calibration on held-out questions; the planner/HyDE ablation; fixed interval, fixed $\lambda$, fixed-$k$, no exemplars.}
+Confidence calibration, the planner/HyDE diagnostic, and the fixed-interval, fixed-$\lambda$, fixed-$k$, and no-exemplar LongConv ablations do not have complete matched result files in the current artifact set.
 \IfFileExists{generated/ablations.tex}{\input{generated/ablations.tex}}{}
 
 \section{Limitations}\label{sec:limits}
 \begin{itemize}
 \item One document family per benchmark and one LLM family; a second document and a second model are only partly covered.
-\item The verifier is an LLM and can itself be wrong; its error rate is measured on a small hand-labelled sample by one labeller.
-\item $S_1$ is a judged confidence, not token probabilities, so our AB-RAG differs from the original; its weights and threshold were calibrated on held-out questions only after the main comparison.
+\item The verifier is an LLM and can itself be wrong; a complete ladder result and independent hand-labelled error audit are not available in the current artifact set.
+\item $S_1$ is a judged confidence, not token probabilities, so our AB-RAG differs from the original; its weights and threshold remain uncalibrated.
 \item The re-implemented methods are simplified; Self-RAG is only prompted, CRAG has no web search. Mem0, A-MEM, LCM and LLMLingua are not baselines: they need their own code.
 \item The benchmark conversations are scripted and the scoring requires every fact, which counts near-misses as wrong.
 \item Extra LLM calls and latency are the price of the checks (Section~\ref{sec:results}).
@@ -131,7 +173,7 @@ Seventy-five questions on a scanned novel were written by reading it: single fac
 \end{itemize}
 
 \section{Conclusion}
-\todo{One sentence on the problem, one on the method, the best measured result with its interval, and what is future work: a second document and model, calibrated confidence, a human study of the verifier.}
+SnapRAG implements evidence-checked reconstruction of compressed conversational memory alongside hybrid document retrieval, but the available experiments are preliminary. A single LongConv repeat and retrieval-only document results motivate further study but do not validate end-to-end answer quality or the verification ladder. Matched answer comparisons, repeated runs, confidence calibration, and independent verifier labels remain necessary before making stronger effectiveness claims.
 
 \bibliographystyle{plain}
 \bibliography{refs}

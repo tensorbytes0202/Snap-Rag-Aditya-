@@ -8,11 +8,13 @@ from qdrant_client.models import (
     FilterSelector,
     MatchAny,
     MatchValue,
+    PayloadSchemaType,
     PointStruct,
     VectorParams,
 )
 
 from app.core.config import settings
+from app.core.identity import require_owner_key
 from app.api.dependencies.qdrant import qdrant_client
 
 
@@ -26,6 +28,52 @@ _log = logging.getLogger(__name__)
 # wrote it, so store_embeddings can write a new batch in full before
 # removing whatever batch(es) came before it -- see store_embeddings.
 BATCH_ID_KEY = "batch_id"
+
+# Whose document a point belongs to (see app.core.identity.owner_key). Every
+# operation below is scoped by it: two users can index documents with the same
+# name, and a search can never reach another user's vectors, with or without a
+# document filter.
+OWNER_KEY = "owner_key"
+
+
+def _owned(owner_key, *conditions) -> list:
+    """The filter conditions of an operation, always starting with the owner.
+    A missing or malformed owner raises instead of producing an unscoped
+    (cross-user) filter."""
+
+    return [
+        FieldCondition(key=OWNER_KEY, match=MatchValue(value=require_owner_key(owner_key))),
+        *conditions,
+    ]
+
+
+# ==========================================================
+# Payload indexes
+# ==========================================================
+
+def ensure_payload_indexes(collection_name: str, fields: dict) -> None:
+    """Index the payload fields that filters use.
+
+    Qdrant Cloud refuses a filtered delete/search on an unindexed field
+    ("Index required but not found"); a local Qdrant allows it. Creating an
+    index that already exists is a no-op, so this is safe to call every time,
+    and it also repairs collections created before the indexes existed.
+    """
+
+    for field, schema in fields.items():
+        client.create_payload_index(
+            collection_name=collection_name,
+            field_name=field,
+            field_schema=schema,
+        )
+
+
+DOCUMENT_INDEXES = {
+    OWNER_KEY: PayloadSchemaType.KEYWORD,
+    "document_name": PayloadSchemaType.KEYWORD,
+    BATCH_ID_KEY: PayloadSchemaType.KEYWORD,
+    "page": PayloadSchemaType.INTEGER,
+}
 
 
 # ==========================================================
@@ -65,6 +113,8 @@ def create_collection():
 
         _log.info("Collection '%s' already exists.", COLLECTION_NAME)
 
+    ensure_payload_indexes(COLLECTION_NAME, DOCUMENT_INDEXES)
+
 
 # ==========================================================
 # Store Embeddings
@@ -96,7 +146,13 @@ def store_embeddings(
 
     pre_existing=False,
 
+    *,
+
+    owner_key,
+
 ):
+
+    require_owner_key(owner_key)
 
     if not chunks or not embeddings:
 
@@ -131,6 +187,8 @@ def store_embeddings(
                     "text": chunk["text"],
 
                     "document_name": chunk["document"],
+
+                    OWNER_KEY: owner_key,
 
                     "page": chunk["page"],
 
@@ -191,7 +249,7 @@ def store_embeddings(
             document_name, batch_id,
         )
 
-        _rollback_new_batch(document_name, batch_id)
+        _rollback_new_batch(owner_key, document_name, batch_id)
 
         raise
 
@@ -216,12 +274,13 @@ def store_embeddings(
     # ------------------------------------------------------
 
     old_points_filter = Filter(
-        must=[
+        must=_owned(
+            owner_key,
             FieldCondition(
                 key="document_name",
                 match=MatchValue(value=document_name),
-            )
-        ],
+            ),
+        ),
         must_not=[
             FieldCondition(
                 key=BATCH_ID_KEY,
@@ -249,7 +308,7 @@ def store_embeddings(
                 "first upload; rolling back the new batch",
                 document_name, batch_id,
             )
-            _rollback_new_batch(document_name, batch_id)
+            _rollback_new_batch(owner_key, document_name, batch_id)
             raise
 
         try:
@@ -267,7 +326,7 @@ def store_embeddings(
                 "new batch as a best-effort safety default",
                 document_name, batch_id,
             )
-            _rollback_new_batch(document_name, batch_id)
+            _rollback_new_batch(owner_key, document_name, batch_id)
             raise
 
         if remaining_old == 0:
@@ -286,19 +345,19 @@ def store_embeddings(
                 "rolling back the new batch",
                 document_name, batch_id,
             )
-            _rollback_new_batch(document_name, batch_id)
+            _rollback_new_batch(owner_key, document_name, batch_id)
             raise
 
     _log.info("Embedding upload complete for %s", document_name)
 
 
-def _rollback_new_batch(document_name, batch_id):
+def _rollback_new_batch(owner_key, document_name, batch_id):
     """Best-effort delete of the new batch; logs (rather than raising)
     if the rollback attempt itself also fails, so the caller's own
     exception is the one that propagates."""
 
     try:
-        _delete_batch(document_name, batch_id)
+        _delete_batch(owner_key, document_name, batch_id)
     except Exception:
         _log.exception(
             "Rollback of the new vector batch for %s (batch_id=%s) also failed; "
@@ -307,7 +366,7 @@ def _rollback_new_batch(document_name, batch_id):
         )
 
 
-def _delete_batch(document_name, batch_id):
+def _delete_batch(owner_key, document_name, batch_id):
     """Remove just the points written for `batch_id` -- used to clean
     up/roll back a batch that must not survive. Idempotent: deleting
     with a filter that matches nothing is a no-op."""
@@ -319,7 +378,8 @@ def _delete_batch(document_name, batch_id):
         points_selector=FilterSelector(
 
             filter=Filter(
-                must=[
+                must=_owned(
+                    owner_key,
                     FieldCondition(
                         key="document_name",
                         match=MatchValue(value=document_name),
@@ -328,7 +388,7 @@ def _delete_batch(document_name, batch_id):
                         key=BATCH_ID_KEY,
                         match=MatchValue(value=batch_id),
                     ),
-                ]
+                )
             )
 
         ),
@@ -348,11 +408,15 @@ def search_similar_chunks(
 
     document_name=None,
 
-    page=None   
+    page=None,
+
+    *,
+
+    owner_key,
 
 ):
 
-    conditions = []
+    conditions = _owned(owner_key)
 
     if document_name:
 
@@ -434,7 +498,7 @@ def search_similar_chunks(
 # Page Texts (anchor lookup)
 # ==========================================================
 
-def get_page_texts(document_name: str, pages: list[int]) -> dict[int, str]:
+def get_page_texts(document_name: str, pages: list[int], *, owner_key) -> dict[int, str]:
     """Full text of the given pages of a document, from the stored parent
     chunks: {page: text}. Pages that aren't indexed are left out."""
 
@@ -443,10 +507,11 @@ def get_page_texts(document_name: str, pages: list[int]) -> dict[int, str]:
 
     points, _ = client.scroll(
         collection_name=COLLECTION_NAME,
-        scroll_filter=Filter(must=[
+        scroll_filter=Filter(must=_owned(
+            owner_key,
             FieldCondition(key="document_name", match=MatchValue(value=document_name)),
             FieldCondition(key="page", match=MatchAny(any=list(pages))),
-        ]),
+        )),
         limit=len(pages) * 100,
         with_payload=["page", "parent_id", "parent_text"],
     )
@@ -465,3 +530,21 @@ def get_page_texts(document_name: str, pages: list[int]) -> dict[int, str]:
         texts[page] = (texts.get(page, "") + "\n" + text).strip()
 
     return texts
+
+
+# ==========================================================
+# Delete a document's vectors
+# ==========================================================
+
+def delete_document_vectors(document_name: str, *, owner_key) -> None:
+    """Remove every point stored for `document_name` (idempotent)."""
+
+    client.delete(
+        collection_name=COLLECTION_NAME,
+        points_selector=FilterSelector(
+            filter=Filter(must=_owned(
+                owner_key,
+                FieldCondition(key="document_name", match=MatchValue(value=document_name)),
+            ))
+        ),
+    )

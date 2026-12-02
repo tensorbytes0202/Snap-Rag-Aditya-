@@ -5,6 +5,22 @@ Working title: **SnapRAG: Verified Reconstruction of Snapshot Memory for Long-Co
 The system is built (see `README.md`). This file keeps what the code cannot say: the claims, what
 exists already, and what still has to be shown.
 
+## Implementation snapshot (2026-12-02)
+
+The implementation now includes a Next.js web application backed by PostgreSQL for
+accounts and UI records, a FastAPI service for RAG and memory, owner-scoped Qdrant and
+BM25 retrieval, optional Redis caching, and a local ObjectStore abstraction for documents,
+chat logs, and snapshots. The older Streamlit app is retained under `legacy/`. The
+ObjectStore currently supports local files only; hosted R2 and a production metrics
+exporter are not implemented. See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the
+end-to-end flow and current metric/evidence summary.
+
+The code and benchmark harnesses are implemented, but that is not the same as a completed
+evaluation: the persisted LongConv run is one 80-turn repeat with only three variants,
+the 75-question retrieval-only run is complete, and the answer-quality artifacts are
+incomplete or unevenly sampled. Confidence calibration, the full verification ladder,
+and verifier audit still need complete, matched runs.
+
 ---
 
 ## 1. Idea
@@ -48,6 +64,10 @@ person review the related-work table.
 ## 3. Evaluation (what the benchmark has to show)
 
 `python -m benchmarks.longconv.run`, see `README.md`.
+The currently persisted run summary and the coverage caveats are in
+[`SnapRAG_Benchmark_Results.md`](SnapRAG_Benchmark_Results.md) and
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md); do not infer a completed result from a
+benchmark implementation or from the older answer-report tables.
 
 | Claim | Evidence |
 |---|---|

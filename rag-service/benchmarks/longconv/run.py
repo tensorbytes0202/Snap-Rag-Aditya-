@@ -37,6 +37,7 @@ from benchmarks.longconv import report, scoring  # noqa: E402
 from benchmarks.longconv import variants as variant_defs  # noqa: E402
 from benchmarks.longconv.dryrun import DryRunSystem  # noqa: E402
 from benchmarks.longconv.script import build_script, load_spec  # noqa: E402
+from benchmarks.owner import DOC_OWNER_USER  # noqa: E402
 
 USER = "benchmark-user"
 
@@ -379,7 +380,7 @@ def run_benchmark(spec: dict, names: list[str], *, turns: int, seed: int, repeat
                 from app.services.query_service import process_query
 
                 def ask(question, history, session):
-                    return process_query(question, document, history, session)
+                    return process_query(question, document, history, session, user_id=DOC_OWNER_USER)
 
             with overridden({**variant.settings, "FOLLOWUPS_ENABLED": False}), isolated_storage(), answers_not_cached():
                 conversation = Conversation(variant, USER, create_chat(USER), None if dry_run else live_summarizer,

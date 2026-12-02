@@ -31,6 +31,7 @@ from benchmarks.atomic import dump_json  # noqa: E402
 from benchmarks.docqa.scoring import DECLINE  # noqa: E402
 from benchmarks.longconv import variants as variant_defs  # noqa: E402
 from benchmarks.longconv.run import Conversation, answers_not_cached, git_commit, isolated_storage, overridden  # noqa: E402
+from benchmarks.owner import DOC_OWNER_USER  # noqa: E402
 
 USER = "benchmark-user"
 DATA = os.path.join(ROOT, "benchmarks", "data")
@@ -181,7 +182,7 @@ def run_system(name: str, item: dict, *, upkeep_every: int, log=print) -> dict:
             with count_llm_calls() as used:
                 started = time.perf_counter()
                 try:
-                    response, error = process_query(q["question"], None, history, conversation.session()), None
+                    response, error = process_query(q["question"], None, history, conversation.session(), user_id=DOC_OWNER_USER), None
                 except Exception as exc:
                     response, error = None, str(exc)[:200]
                 seconds = time.perf_counter() - started

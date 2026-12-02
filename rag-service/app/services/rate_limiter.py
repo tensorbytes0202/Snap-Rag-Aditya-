@@ -11,17 +11,17 @@ outage doesn't cost a reviewer a question. Counters live in storage/usage.json
 so a restart doesn't reset them.
 """
 
-import json
-import os
-import threading
+import uuid
 from datetime import date
 
 from app.core.config import settings
+from app.storage import get_store
+from app.storage.jsonobj import read_json, update_json
 
 
 GUEST_PREFIX = "guest-"
 
-_lock = threading.Lock()
+USAGE_KEY = "usage.json"
 
 
 class QuotaExceeded(Exception):
@@ -38,25 +38,32 @@ def _limit(kind: str) -> int:
     return {"queries": settings.GUEST_QUERY_LIMIT, "uploads": settings.GUEST_UPLOAD_LIMIT}[kind]
 
 
+def _empty() -> dict:
+
+    return {"users": {}, "ip_sessions": {}}
+
+
 def _load() -> dict:
 
-    if not os.path.isfile(settings.USAGE_FILE):
-        return {"users": {}, "ip_sessions": {}}
+    data = read_json(get_store(), USAGE_KEY, _empty)
 
-    with open(settings.USAGE_FILE, encoding="utf-8") as f:
-        return json.load(f)
+    data.setdefault("users", {})
+    data.setdefault("ip_sessions", {})
+
+    return data
 
 
-def _save(data: dict) -> None:
+def _update(mutate):
+    """Apply `mutate(data)` to the counters atomically (compare-and-swap).
+    Each call has its own operation id, so a change that was committed but
+    whose reply was lost is not applied twice when it is retried."""
 
-    os.makedirs(os.path.dirname(settings.USAGE_FILE), exist_ok=True)
+    def prepared(data):
+        data.setdefault("users", {})
+        data.setdefault("ip_sessions", {})
+        return mutate(data)
 
-    tmp_path = settings.USAGE_FILE + ".tmp"
-
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
-
-    os.replace(tmp_path, settings.USAGE_FILE)
+    return update_json(get_store(), USAGE_KEY, prepared, _empty, op_id=uuid.uuid4().hex)
 
 
 def consume(user_id: str, kind: str) -> None:
@@ -66,9 +73,7 @@ def consume(user_id: str, kind: str) -> None:
     if not is_guest(user_id):
         return
 
-    with _lock:
-
-        data = _load()
+    def take(data):
         used = data["users"].setdefault(user_id, {}).get(kind, 0)
 
         if used >= _limit(kind):
@@ -76,7 +81,8 @@ def consume(user_id: str, kind: str) -> None:
             raise QuotaExceeded(f"Demo limit reached: you have used all {_limit(kind)} {noun}.")
 
         data["users"][user_id][kind] = used + 1
-        _save(data)
+
+    _update(take)
 
 
 def refund(user_id: str, kind: str) -> None:
@@ -85,14 +91,13 @@ def refund(user_id: str, kind: str) -> None:
     if not is_guest(user_id):
         return
 
-    with _lock:
-
-        data = _load()
+    def give_back(data):
         counts = data["users"].get(user_id, {})
 
         if counts.get(kind, 0) > 0:
             counts[kind] -= 1
-            _save(data)
+
+    _update(give_back)
 
 
 def usage(user_id: str) -> dict:
@@ -100,8 +105,7 @@ def usage(user_id: str) -> dict:
     if not is_guest(user_id):
         return {"guest": False}
 
-    with _lock:
-        counts = _load()["users"].get(user_id, {})
+    counts = _load()["users"].get(user_id, {})
 
     return {
         "guest": True,
@@ -119,9 +123,7 @@ def start_guest_session(ip: str) -> bool:
     today = date.today().isoformat()
     key = f"{today}|{ip}"
 
-    with _lock:
-
-        data = _load()
+    def start(data):
 
         # Keep only today's counters.
         sessions = {k: v for k, v in data["ip_sessions"].items() if k.startswith(today + "|")}
@@ -131,6 +133,7 @@ def start_guest_session(ip: str) -> bool:
 
         sessions[key] = sessions.get(key, 0) + 1
         data["ip_sessions"] = sessions
-        _save(data)
 
-    return True
+        return True
+
+    return _update(start)

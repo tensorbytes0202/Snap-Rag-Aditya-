@@ -1,26 +1,25 @@
-"""Chat sessions: one append-only JSONL file per chat.
+"""Chat sessions: one append-only JSONL log per chat, on the object store.
 
-storage/chats/<user key>/<chat_id>.jsonl holds one line per turn (a question
-and its answer). Lines are only ever appended, never rewritten, so the file is
-the full, unmodified record of the conversation: later phases compress old
-turns into snapshots and verify reconstructions against this record.
+chats/<owner key>/<chat_id>.jsonl holds one line per turn (a question and its
+answer). Lines are only ever appended, never rewritten, so the log is the full,
+unmodified record of the conversation: later phases compress old turns into
+snapshots and verify reconstructions against this record.
+
+Every append carries an event id (`eid`), so a retry after a lost reply cannot
+add a turn twice (see app.storage.jsonl). Logs written before event ids existed
+are read as they are.
+
+A failing store raises; it is never reported as an empty or missing chat.
 """
 
-import hashlib
-import json
-import logging
-import os
 import re
-import threading
 import time
 import uuid
 
-from app.core.config import settings
+from app.core.identity import owner_key
+from app.storage import get_chat_store
+from app.storage import jsonl
 
-
-_log = logging.getLogger(__name__)
-
-_lock = threading.Lock()
 
 _CHAT_ID = re.compile(r"[0-9a-f]{32}")
 
@@ -29,7 +28,7 @@ def user_key(user_id: str) -> str:
     """Folder name for a user. The id comes from the JWT; hashed so it is
     always a safe folder name."""
 
-    return hashlib.sha256(user_id.encode()).hexdigest()[:16]
+    return owner_key(user_id)
 
 
 def is_chat_id(chat_id) -> bool:
@@ -37,146 +36,101 @@ def is_chat_id(chat_id) -> bool:
     return isinstance(chat_id, str) and _CHAT_ID.fullmatch(chat_id) is not None
 
 
-def _user_dir(user_id: str) -> str:
+def user_prefix(user_id: str) -> str:
 
-    return os.path.join(settings.CHATS_DIR, user_key(user_id))
+    return f"chats/{user_key(user_id)}/"
 
 
-def _chat_path(user_id: str, chat_id: str) -> str | None:
-    """None for a malformed chat id, so a request can never reach a path
-    outside the user's own folder."""
+def chat_key(user_id: str, chat_id: str) -> str | None:
+    """None for a malformed chat id, so a request can never reach a key
+    outside the user's own prefix."""
 
     if not is_chat_id(chat_id):
         return None
 
-    return os.path.join(_user_dir(user_id), chat_id + ".jsonl")
-
-
-# ==========================================================
-# Append-only JSONL (also used for the CQM log)
-# ==========================================================
-
-def read_jsonl(path: str) -> list[dict]:
-
-    if not os.path.isfile(path):
-        return []
-
-    records = []
-
-    with open(path, encoding="utf-8") as f:
-        for line in f:
-            if not line.strip():
-                continue
-            try:
-                records.append(json.loads(line))
-            except ValueError:
-                # Only a crash mid-write can leave a partial line; skip it
-                # rather than make the whole file unreadable.
-                _log.warning("Skipping unreadable line in %s", os.path.basename(path))
-
-    return records
-
-
-def append_jsonl(path: str, record: dict) -> None:
-
-    # Start on a fresh line even if a crash left a partial one behind,
-    # otherwise this record would be glued onto it and lost too.
-    prefix = "" if _ends_with_newline(path) else "\n"
-
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(prefix + json.dumps(record, ensure_ascii=False) + "\n")
-
-
-def _ends_with_newline(path: str) -> bool:
-
-    if not os.path.isfile(path):
-        return True
-
-    with open(path, "rb") as f:
-
-        if f.seek(0, os.SEEK_END) == 0:
-            return True
-
-        f.seek(-1, os.SEEK_END)
-
-        return f.read(1) == b"\n"
+    return f"{user_prefix(user_id)}{chat_id}.jsonl"
 
 
 # ==========================================================
 # Chats
 # ==========================================================
 
-
 def create_chat(user_id: str) -> str:
 
     chat_id = uuid.uuid4().hex
-    path = _chat_path(user_id, chat_id)
 
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    open(path, "x", encoding="utf-8").close()
+    get_chat_store().put(chat_key(user_id, chat_id), b"", if_none_match=True)
 
     return chat_id
 
 
 def chat_exists(user_id: str, chat_id: str) -> bool:
 
-    path = _chat_path(user_id, chat_id)
+    key = chat_key(user_id, chat_id)
 
-    return path is not None and os.path.isfile(path)
+    return key is not None and get_chat_store().head(key) is not None
 
 
 def get_turns(user_id: str, chat_id: str) -> list[dict]:
 
-    path = _chat_path(user_id, chat_id)
+    key = chat_key(user_id, chat_id)
 
-    return [] if path is None else read_jsonl(path)
+    return [] if key is None else jsonl.read_records(get_chat_store(), key)
 
 
 def append_turn(user_id: str, chat_id: str, question: str, answer: str, **extra) -> dict:
     """Record one question/answer turn; `extra` holds metadata such as the
     document, citations and verification result."""
 
-    path = _chat_path(user_id, chat_id)
+    key = chat_key(user_id, chat_id)
 
-    with _lock:
+    if key is None:
+        raise ValueError("malformed chat id")
 
-        turn = {
-            "turn": len(get_turns(user_id, chat_id)) + 1,
+    def make(records):
+        return {
+            "turn": len(records) + 1,
             "ts": round(time.time(), 3),
             "question": question,
             "answer": answer,
             **extra,
         }
 
-        append_jsonl(path, turn)
-
-    return turn
+    return jsonl.append_record(get_chat_store(), key, make, uuid.uuid4().hex)
 
 
 def list_chats(user_id: str) -> list[dict]:
     """The user's chats, most recently updated first."""
 
-    folder = _user_dir(user_id)
-
-    if not os.path.isdir(folder):
-        return []
+    store = get_chat_store()
+    prefix = user_prefix(user_id)
 
     chats = []
 
-    for name in os.listdir(folder):
+    for info in store.list(prefix):
 
+        name = info.key[len(prefix):]
         chat_id = name.removesuffix(".jsonl")
 
-        if not name.endswith(".jsonl") or not is_chat_id(chat_id):
+        if "/" in name or not name.endswith(".jsonl") or not is_chat_id(chat_id):
             continue
 
-        turns = get_turns(user_id, chat_id)
+        turns = jsonl.read_records(store, info.key)
 
         chats.append({
             "chat_id": chat_id,
             "title": turns[0]["question"][:80] if turns else "New chat",
             "turns": len(turns),
-            "updated_at": os.path.getmtime(os.path.join(folder, name)),
+            "updated_at": info.modified,
         })
 
     return sorted(chats, key=lambda chat: chat["updated_at"], reverse=True)
+
+
+def delete_chat(user_id: str, chat_id: str) -> bool:
+    """Delete a chat's turn log. The caller removes its memory files too
+    (snapshot_store.delete_chat_memory). False if the chat does not exist."""
+
+    key = chat_key(user_id, chat_id)
+
+    return key is not None and get_chat_store().delete(key)

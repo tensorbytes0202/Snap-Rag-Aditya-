@@ -1,4 +1,53 @@
-# SnapRAG: status of the plan (updated 2026-10-23, 14:50)
+# SnapRAG benchmark results and run history
+
+> **Artifact audit: 2026-12-02.** This file contains reports assembled at different
+> times; some answer-quality tables below are historical and cannot be reproduced from
+> the raw result files currently present. For the current artifact-backed metric summary
+> and coverage caveats, see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). In particular,
+> do not treat incomplete or unevenly sampled answer results as a leaderboard.
+
+## Current persisted results (artifact audit: 2026-12-02)
+
+These are existing October 2026 local results, not a new run.
+
+### Retrieval-only DocQA (75 questions)
+
+| Retriever | Context fact recall (95% CI) | Gold-page hit | Gold pages read | Passages (mean) | Context chars (mean) |
+|---|---:|---:|---:|---:|---:|
+| Dense top-5 | 81.2% (74–88) | 57/66 = 86.4% | 69.1% | 5 | 6,432 |
+| BM25 top-5 | 80.4% (72–88) | 59/66 = 89.4% | 68.8% | 5 | 6,429 |
+| Hybrid + reranker top-5 | 87.4% (81–93) | 63/66 = 95.5% | 77.8% | 5 | 6,533 |
+| Hybrid + reranker top-10 | 91.4% (86–96) | 64/66 = 97.0% | 85.2% | 10 | 12,056 |
+| SnapRAG fixed-k | 90.9% (85–96) | 63/66 = 95.5% | 81.6% | 5 | 7,134 |
+
+SnapRAG fixed-k vs hybrid top-10 context recall: `−0.5 pp` (95% paired bootstrap
+interval `−4 to +3`), not a clear difference. This run measures retrieval, not answer
+quality.
+
+### SnapRAG-LongConv (80 turns, seed 0, one repeat)
+
+| Variant | All probes | Memory probes | Near | Mid | Far | Very far | Memory loss | Absent + trap |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Full SnapRAG | 17/24 = 71% (49–87) | 12/18 = 67% (41–87) | 3/4 = 75% | 4/5 = 80% | 4/5 = 80% | 1/4 = 25% | +50 pp | 5/6 = 83% |
+| No memory | 6/23 = 26% (10–48) | 1/17 = 6% (0–29) | 1/4 = 25% | 0/4 = 0% | 0/5 = 0% | 0/4 = 0% | +25 pp | 5/6 = 83% |
+| Archive variant | 11/24 = 46% (26–67) | 5/18 = 28% (10–54) | 2/4 = 50% | 1/5 = 20% | 1/5 = 20% | 1/4 = 25% | +25 pp | 6/6 = 100% |
+
+Full SnapRAG cost per turn: 34,662 provider-reported input tokens, 1,390 output tokens,
+5.43 LLM calls, 115.4 mean active seconds (107.8 p95); 19 snapshots, 1.89× mean
+compression, 20 state items, 100% document page hit. Memory probe types: recall 10/12,
+supersede 2/2, reference 0/4; absent 4/4 and trap 1/2. This is one repeat with wide
+intervals, not a statistically reliable comparison.
+
+### End-to-end answer results: incomplete
+
+The saved `docqa_pilot30.json` mixes 30-question rows for SnapRAG with 75-question rows
+for some classical baselines; SnapRAG is 21/30 and fixed-k 19/30 in those pilot rows.
+`docqa_full75.json.tmp` has only 49 completed hybrid top-5 rows (31 correct) and no
+matching SnapRAG rows. These uneven and incomplete artifacts do not support an end-to-end
+architecture ranking. A complete verification ladder, confidence calibration, verifier
+audit, and repeated matched runs are also not present.
+
+## Historical experiment status (recorded 2026-10-23)
 
 ## What stopped the experiments
 
@@ -53,7 +102,7 @@ documented in the report; LaTeX tables scale to the line width, have unique capt
 
 ---
 
-# SnapRAG-LongConv -- long-conversation results
+## Archived SnapRAG-LongConv report (recorded 2026-10-23)
 
 Document: **cu31924019203078.pdf** | LLM: **gemini-3.1-flash-lite** | 80 turns, seed 0, 1 repeat(s) | 2026-10-23 17:40 | commit `24e59b2*`
 
@@ -80,7 +129,7 @@ Tokens and calls cover the answer and the memory upkeep of the turn. Active seco
 
 ---
 
-# Document-QA architecture comparison -- answers
+## Archived document-QA answer comparison (recorded 2026-10-23; raw coverage incomplete)
 
 Document: **A Suitable Boy Vikram Seth.pdf** | LLM: **gemini-3.5-flash-lite** | 75 questions | run 2026-10-23 00:08 | commit `24e59b2*` | seed 0, temperature 0
 

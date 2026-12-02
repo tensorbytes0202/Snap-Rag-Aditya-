@@ -11,7 +11,7 @@ from app.core.security import get_current_user_id
 from app.services.history import prompt_history
 from app.services.query_service import process_query
 from app.services.query_graph import stream_query
-from app.services.document_registry import get_active_document, get_document_owner
+from app.services.document_registry import get_active_document, is_document_indexed
 from app.services.rate_limiter import QuotaExceeded, consume, is_guest, refund
 from app.services.session_store import append_turn, chat_exists
 from app.services.snapshot_engine import after_turn
@@ -49,7 +49,7 @@ def _reserve_question(user_id: str, active_document: str | None) -> None:
     """Demo guests need their own document selected and a question left;
     one is reserved here and refunded if answering fails."""
 
-    if is_guest(user_id) and (not active_document or get_document_owner(active_document) != user_id):
+    if is_guest(user_id) and (not active_document or not is_document_indexed(user_id, active_document)):
         raise HTTPException(status_code=400, detail="Upload a PDF first, then ask about it.")
 
     try:
@@ -83,6 +83,7 @@ def query_document(
             active_document,
             history,
             (user_id, request.chat_id) if request.chat_id else None,
+            user_id=user_id,
         )
     except LLMProviderError:
         refund(user_id, "queries")
@@ -120,7 +121,7 @@ def _sse(event: dict) -> str:
     return "data: " + json.dumps(event) + "\n\n"
 
 
-def _sse_events(question: str, active_document: str | None, history: list, session=None, record=None, on_failure=None):
+def _sse_events(question: str, active_document: str | None, history: list, session=None, record=None, on_failure=None, *, user_id: str):
     """`record(answer, citations, verified, confidence)` is called once a
     complete answer has streamed, to store the turn; `verified` and
     `confidence` are None if the check never ran. If no complete answer
@@ -134,7 +135,7 @@ def _sse_events(question: str, active_document: str | None, history: list, sessi
     revised = None
 
     try:
-        for event in stream_query(question, active_document, history, session):
+        for event in stream_query(question, active_document, history, session, user_id=user_id):
             if event["type"] == "token":
                 tokens.append(event["token"])
             elif event["type"] == "citations":
@@ -200,6 +201,7 @@ def query_stream(
             (user_id, request.chat_id) if request.chat_id else None,
             record if request.chat_id else None,
             lambda: refund(user_id, "queries"),
+            user_id=user_id,
         ),
         media_type="text/event-stream",
         headers={

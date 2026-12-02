@@ -69,7 +69,7 @@ def answer_response(**extra):
 def test_query_records_the_turn_with_verification_and_confidence(client, monkeypatch):
     seen = {}
 
-    def process(question, document, history, session):
+    def process(question, document, history, session, user_id):
         seen.update(history=history, session=session)
         return answer_response()
 
@@ -85,14 +85,14 @@ def test_query_records_the_turn_with_verification_and_confidence(client, monkeyp
 
 
 def test_query_without_a_chat_stores_nothing(client, monkeypatch):
-    monkeypatch.setattr(query_routes, "process_query", lambda *a: answer_response())
+    monkeypatch.setattr(query_routes, "process_query", lambda *a, **k: answer_response())
 
     assert client.post("/query", json={"question": "q"}).status_code == 200
     assert session_store.list_chats("alice") == []
 
 
 def test_query_on_a_missing_chat_is_404(client, monkeypatch):
-    monkeypatch.setattr(query_routes, "process_query", lambda *a: pytest.fail("must not run"))
+    monkeypatch.setattr(query_routes, "process_query", lambda *a, **k: pytest.fail("must not run"))
 
     assert client.post("/query", json={"question": "q", "chat_id": "0" * 32}).status_code == 404
 
@@ -101,7 +101,7 @@ def test_the_prompt_history_includes_turns_after_the_last_snapshot(client, monke
     monkeypatch.setattr(settings, "HISTORY_TURNS", 1)
     monkeypatch.setattr(settings, "HISTORY_MAX_TOKENS", 10_000)
     seen = {}
-    monkeypatch.setattr(query_routes, "process_query", lambda q, d, history, s: seen.update(h=history) or answer_response())
+    monkeypatch.setattr(query_routes, "process_query", lambda q, d, history, s, **k: seen.update(h=history) or answer_response())
     chat_id = client.post("/chats").json()["chat_id"]
     for i in range(1, 5):
         session_store.append_turn("alice", chat_id, f"q{i}", f"a{i}")
@@ -114,7 +114,7 @@ def test_the_prompt_history_includes_turns_after_the_last_snapshot(client, monke
 def test_a_failed_answer_refunds_nothing_for_full_users_and_maps_llm_errors(client, monkeypatch):
     from app.core.exceptions import LLMProviderError
 
-    def fail(*a):
+    def fail(*a, **k):
         raise LLMProviderError("down")
 
     monkeypatch.setattr(query_routes, "process_query", fail)
@@ -125,7 +125,7 @@ def test_a_failed_answer_refunds_nothing_for_full_users_and_maps_llm_errors(clie
 # ---------- /query/stream ----------
 
 def fake_stream(events):
-    return lambda question, document, history, session: iter(events)
+    return lambda question, document, history, session, **k: iter(events)
 
 
 def test_stream_records_verification_and_confidence(client, monkeypatch):
@@ -173,7 +173,7 @@ def test_a_stream_that_errors_is_not_recorded(client, monkeypatch):
 
 
 def test_an_unexpected_stream_failure_is_reported_as_an_event(client, monkeypatch):
-    def broken(*a):
+    def broken(*a, **k):
         raise RuntimeError("kaput")
         yield
 
@@ -195,7 +195,7 @@ def stub_graph(monkeypatch, tokens=("The ", "answer."), first=0.95, revised=None
         query_type="EXPLANATION", sources=[{"document": "d.pdf", "page": 1}], plan={}, rewritten_question=["q"],
     )
 
-    def run_retrieval(question, active_document=None, on_step=None, **overrides):
+    def run_retrieval(question, active_document=None, on_step=None, *, owner_key, **overrides):
         called.retrievals.append(overrides)
         if on_step:
             on_step("Understood the question")
@@ -209,7 +209,7 @@ def stub_graph(monkeypatch, tokens=("The ", "answer."), first=0.95, revised=None
                        {"model": first})
 
     monkeypatch.setattr(query_graph, "run_retrieval", run_retrieval)
-    monkeypatch.setattr(query_graph, "recall_memory", lambda *a: {
+    monkeypatch.setattr(query_graph, "recall_memory", lambda *a, **k: {
         "turn": 3, "lambda": 0.4, "snapshots": [1], "sentences": [], "tokens": 0, "state_items": 2,
         "state_text": "\n\nSTATE", "candidates": [{"text": "remembered", "source": "snapshot"}]})
     monkeypatch.setattr(query_graph, "stream_answer", lambda *a: iter(tokens))
@@ -222,7 +222,7 @@ def stub_graph(monkeypatch, tokens=("The ", "answer."), first=0.95, revised=None
 
 
 def run_graph(session=("alice", "c1")):
-    return list(query_graph.stream_query("What is X?", "d.pdf", [], session))
+    return list(query_graph.stream_query("What is X?", "d.pdf", [], session, user_id="alice"))
 
 
 def test_the_graph_streams_then_verifies(monkeypatch):

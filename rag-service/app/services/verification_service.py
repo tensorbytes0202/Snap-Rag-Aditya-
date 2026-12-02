@@ -1,6 +1,7 @@
 from langsmith import traceable
 import logging
 
+from app.core.config import settings
 from app.services.llm_provider import chat
 from app.utils.json_utils import extract_json
 
@@ -75,7 +76,12 @@ Example:
             }
         ],
 
-        temperature=0
+        temperature=0,
+
+        # Optionally a different model/provider than the generator's, so
+        # generation and verification are independent. Empty = unchanged.
+        model=settings.VERIFIER_MODEL or None,
+        provider=settings.VERIFIER_PROVIDER or None,
 
     )
 

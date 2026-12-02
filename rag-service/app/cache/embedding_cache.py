@@ -1,15 +1,20 @@
 import json
 import logging
 
-from app.cache.redis_client import redis_call
+from app.cache.redis_client import key_prefix, redis_call
 
 
 _log = logging.getLogger(__name__)
 
 
+def _key(question: str) -> str:
+
+    return f"{key_prefix()}embedding:{question}"
+
+
 def get_embedding(question: str):
 
-    key = f"embedding:{question}"
+    key = _key(question)
 
     data = redis_call(lambda r: r.get(key), "computing the embedding instead")
 
@@ -26,7 +31,7 @@ def get_embedding(question: str):
 
 def set_embedding(question: str, embedding):
 
-    key = f"embedding:{question}"
+    key = _key(question)
 
     redis_call(
         lambda r: r.set(key, json.dumps(embedding), ex=86400),

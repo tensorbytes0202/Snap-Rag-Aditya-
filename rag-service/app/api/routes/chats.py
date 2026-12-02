@@ -2,8 +2,8 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from app.core.security import get_current_user_id
 from app.services.memory_state import build_handoff, current_state
-from app.services.session_store import chat_exists, create_chat, get_turns, list_chats
-from app.services.snapshot_store import list_snapshots, read_cqm, read_state_versions
+from app.services.session_store import chat_exists, create_chat, delete_chat, get_turns, list_chats
+from app.services.snapshot_store import delete_chat_memory, list_snapshots, read_cqm, read_state_versions
 
 
 router = APIRouter(tags=["chats"])
@@ -63,3 +63,15 @@ def chat_handoff(chat_id: str, user_id: str = Depends(get_current_user_id)):
         "handoff": build_handoff(user_id, chat_id),
         "state": current_state(user_id, chat_id),
     }
+
+
+@router.delete("/chats/{chat_id}")
+def remove_chat(chat_id: str, user_id: str = Depends(get_current_user_id)):
+    """Delete a chat: its turn log, snapshots, CQM log and conversation state."""
+
+    _require_chat(user_id, chat_id)
+
+    delete_chat_memory(user_id, chat_id)
+    delete_chat(user_id, chat_id)
+
+    return {"deleted": chat_id}

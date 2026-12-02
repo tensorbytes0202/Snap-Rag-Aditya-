@@ -83,9 +83,10 @@ def test_chats_are_private_to_their_user(chat_factory):
 def test_partial_line_after_a_crash_is_skipped_and_the_next_turn_survives(chat_factory):
     user, chat = chat_factory([("q1", "a1")])
 
-    path = session_store._chat_path(user, chat)
-    with open(path, "a", encoding="utf-8") as f:
-        f.write('{"turn": 2, "question": "cut off')       # crash mid-write
+    from app.storage import get_chat_store
+
+    store, key = get_chat_store(), session_store.chat_key(user, chat)
+    store.put(key, store.get(key).data + b'{"turn": 2, "question": "cut off')       # crash mid-write
 
     session_store.append_turn(user, chat, "q3", "a3")
 

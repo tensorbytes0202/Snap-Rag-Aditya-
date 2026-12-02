@@ -1,84 +1,64 @@
-import os
+import logging
 import pickle
-import uuid
 
-from app.core.config import settings
+from app.services.document_paths import bm25_index_key, bm25_staged_key
+from app.storage import StorageCorrupted, get_store
 
-# NOTE: pickle is used here for the BM25 index cache. These files are
+# NOTE: pickle is used here for the BM25 index cache. These objects are
 # generated and read back by this service only (never accepted from a
 # client), so this is not a deserialization-of-untrusted-data concern.
-# Pre-existing behavior; unchanged by this task beyond relocating the
-# directory under STORAGE_DIR.
+# They are kept in the object store under the owner's own prefix.
+
+_log = logging.getLogger(__name__)
 
 
-def stage_index(document_name, bm25, chunks) -> str:
+def stage_index(owner_key, document_name, bm25, chunks) -> str:
     """
-    Serialize `bm25`/`chunks` to a temp file under BM25_INDEX_DIR and
-    return its path, WITHOUT touching document_name's current index.
+    Serialize `bm25`/`chunks` to a staged object and return its key, WITHOUT
+    touching the owner's current index for document_name.
 
-    Callers finish the swap with commit_index (atomic os.replace into
-    the final path) once every other fallible step of a re-index has
-    also succeeded, or discard_staged_index to clean up on failure --
-    this is what lets a re-upload leave the old BM25 index untouched
-    when a later step (e.g. the Qdrant vector swap) fails.
+    Callers finish the swap with commit_index (atomic replace of the final
+    object) once every other fallible step of a re-index has also succeeded,
+    or discard_staged_index to clean up on failure -- this is what lets a
+    re-upload leave the old BM25 index untouched when a later step (e.g. the
+    Qdrant vector swap) fails.
     """
 
-    index_dir = settings.BM25_INDEX_DIR
+    key = bm25_staged_key(owner_key, document_name)
 
-    os.makedirs(index_dir, exist_ok=True)
+    get_store().put(key, pickle.dumps({"bm25": bm25, "chunks": chunks}), if_none_match=True)
 
-    tmp_path = os.path.join(
-        index_dir,
-        f".{uuid.uuid4().hex}.tmp",
-    )
-
-    try:
-        with open(tmp_path, "wb") as f:
-            pickle.dump(
-                {
-                    "bm25": bm25,
-                    "chunks": chunks,
-                },
-                f,
-            )
-    except Exception:
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
-        raise
-
-    return tmp_path
+    return key
 
 
-def commit_index(tmp_path: str, document_name: str) -> None:
-    """Atomically publish a staged index as the current one for
-    `document_name` (a same-filesystem rename -- never a window with no
-    index, or a partially written one)."""
+def commit_index(staged_key: str, owner_key: str, document_name: str) -> None:
+    """Atomically publish a staged index as the current one for the owner's
+    `document_name` (never a window with no index, or a partial one)."""
 
-    path = os.path.join(
-        settings.BM25_INDEX_DIR,
-        f"{document_name}.pkl",
-    )
+    store = get_store()
 
-    os.replace(tmp_path, path)
+    store.copy(staged_key, bm25_index_key(owner_key, document_name))
+    store.delete(staged_key)
 
 
-def discard_staged_index(tmp_path: str) -> None:
+def discard_staged_index(staged_key: str) -> None:
     """Remove a staged index that will never be committed."""
 
-    if tmp_path and os.path.exists(tmp_path):
-        os.remove(tmp_path)
+    if staged_key:
+        get_store().delete(staged_key)
 
 
-def load_index(document_name):
+def load_index(owner_key, document_name):
+    """The owner's index, or None if the document has none. An index that
+    exists but cannot be read raises StorageCorrupted."""
 
-    path = os.path.join(
-        settings.BM25_INDEX_DIR,
-        f"{document_name}.pkl"
-    )
+    found = get_store().get(bm25_index_key(owner_key, document_name))
 
-    if not os.path.exists(path):
+    if found is None:
         return None
 
-    with open(path, "rb") as f:
-
-        return pickle.load(f)
+    try:
+        return pickle.loads(found.data)
+    except Exception as exc:
+        _log.error("BM25 index of a document is unreadable")
+        raise StorageCorrupted("a BM25 index is unreadable") from exc

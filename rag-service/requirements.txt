@@ -8,6 +8,11 @@ qdrant-client==1.18.0
 redis==8.1.0
 rank-bm25==0.2.2
 sentence-transformers==5.5.1
+# transformers and huggingface-hub must move together: transformers 4.x needs
+# huggingface-hub<1.0, transformers 5.x needs >=1.0. Pinned to the tested pair.
+transformers==5.19.0
+huggingface-hub==2.2.0
+tokenizers==0.23.3
 langchain-text-splitters==1.1.2
 langsmith==0.8.14
 langgraph==1.2.4

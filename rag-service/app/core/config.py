@@ -7,6 +7,10 @@ class Settings(BaseSettings):
 
     LOG_LEVEL: str = "INFO"
 
+    # Browser origins allowed to call the API directly (comma separated).
+    # The Next.js app calls it server-side, so this is only a safety net.
+    CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
+
     # ==========================================
     # Auth
     # ==========================================
@@ -63,6 +67,33 @@ class Settings(BaseSettings):
     # allows 15 a minute per model.
     LLM_REQUESTS_PER_MINUTE: int = 0
 
+    # ==========================================
+    # Inference providers (all defaults = the original behaviour)
+    # ==========================================
+    #
+    # LLM_PROVIDER: "gateway" (remote OpenAI-compatible gateway, the original)
+    # or "llamacpp" (a local llama-server, also OpenAI-compatible; works with
+    # Intel Arc through its SYCL or Vulkan build).
+    LLM_PROVIDER: str = "gateway"
+    LLAMACPP_URL: str = "http://127.0.0.1:8080/v1"
+    LLAMACPP_MODEL: str = "qwen"
+    LLAMACPP_API_KEY: str = "none"
+
+    # The verifier may run on a different provider/model than the generator, so
+    # that the two are independent. Empty = same as the generator.
+    VERIFIER_PROVIDER: str = ""
+    VERIFIER_MODEL: str = ""
+
+    # "sentence-transformers" (original) or "fastembed". Both are ONNX/torch
+    # encoders of the same BGE model => the same vector space, so existing
+    # Qdrant data and CIS thresholds stay valid. Changing the model itself is a
+    # re-embedding job and is not done by flipping this.
+    EMBEDDING_PROVIDER: str = "sentence-transformers"
+
+    # "cross-encoder" (original) or "fastembed".
+    RERANKER_PROVIDER: str = "cross-encoder"
+    FASTEMBED_RERANKER_MODEL: str = "Xenova/ms-marco-MiniLM-L-6-v2"
+
     # Suggest follow-up questions with each answer (one extra LLM call). The benchmarks turn it off:
     # the follow-ups play no part in the answer.
     FOLLOWUPS_ENABLED: bool = True
@@ -87,6 +118,12 @@ class Settings(BaseSettings):
     # Qdrant
     # ==========================================
 
+    # Hosted (Qdrant Cloud): set QDRANT_URL (https://<cluster>:6333) and
+    # QDRANT_API_KEY. When QDRANT_URL is empty, QDRANT_HOST/PORT are used (local).
+    QDRANT_URL: str = ""
+
+    QDRANT_API_KEY: str = ""
+
     QDRANT_HOST: str = "qdrant"
 
     QDRANT_PORT: int = 6333
@@ -96,6 +133,17 @@ class Settings(BaseSettings):
     # ==========================================
     # Redis
     # ==========================================
+
+    # Hosted (Upstash): rediss://default:<password>@<host>:6379 (TLS).
+    # When REDIS_URL is empty, REDIS_HOST/PORT/DB are used (local).
+    REDIS_URL: str = ""
+
+    # Every key SnapRAG writes starts with this, so a Redis shared with another
+    # project is never touched beyond our own namespace.
+    REDIS_KEY_PREFIX: str = "snaprag:"
+
+    # Remote Redis needs more than a LAN round trip.
+    REDIS_TIMEOUT_SECONDS: float = 5.0
 
     REDIS_HOST: str = "redis"
 
@@ -128,13 +176,28 @@ class Settings(BaseSettings):
 
     STORAGE_DIR: str = "storage"
 
+    # Where persistent objects live: "local" (a folder under STORAGE_DIR, for
+    # development) or "r2" (Cloudflare R2; not implemented yet).
+    STORAGE_BACKEND: str = "local"
+
+    @property
+    def TMP_DIR(self) -> str:
+        # Scratch space for uploads being processed: genuinely local, never
+        # persistent.
+        return os.path.join(self.STORAGE_DIR, "tmp")
+
+    # The three below are the layout of storage written before the object
+    # store existed. Nothing reads them any more except the read-only legacy
+    # inspection (app.tools.legacy_preview); the files are left untouched.
     @property
     def RAW_DATA_PATH(self) -> str:
         return os.path.join(self.STORAGE_DIR, "raw")
 
     @property
     def REGISTRY_FILE(self) -> str:
-        return os.path.join(self.STORAGE_DIR, "document_registry.json")
+        # v2: documents are keyed by (owner, filename). The older
+        # document_registry.json (keyed by filename alone) is left untouched.
+        return os.path.join(self.STORAGE_DIR, "document_registry_v2.json")
 
     @property
     def ACTIVE_DOCUMENTS_FILE(self) -> str:
@@ -210,6 +273,10 @@ class Settings(BaseSettings):
     SNAPSHOT_EXEMPLARS: int = 3
 
     SNAPSHOT_COLLECTION: str = "snapshot_memory"
+
+    # Check every snapshot's hash and the chain when a chat's snapshots are
+    # read (they are always checked when one is written).
+    SNAPSHOT_VERIFY_ON_READ: bool = True
 
     # ==========================================
     # Verified reconstruction
