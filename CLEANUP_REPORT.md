@@ -1,5 +1,9 @@
 # SnapRAG cleanup report
 
+> Follow-up tenant/stream validation and its targeted fixes are recorded in
+> [POST_CLEANUP_VERIFICATION.md](./POST_CLEANUP_VERIFICATION.md); its test totals supersede
+> the point-in-time validation counts below.
+
 ## Baseline and scope
 
 - The cleanup started from a clean worktree with 279 tracked files.

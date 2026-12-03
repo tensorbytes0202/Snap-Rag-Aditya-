@@ -73,7 +73,11 @@ export type Citation = { source_id?: number; document: string; page: number | st
 export type AnswerMetadata = {
   citations?: Citation[];
   sources?: Source[];
-  verification?: { supported?: boolean | null } | null;
+  verification?: {
+    supported?: boolean | null;
+    complete?: boolean | null;
+    missingParts?: string[];
+  } | null;
   confidence?: number | null;
   steps?: Array<{ message: string; detail?: unknown }>;
   revised?: boolean;

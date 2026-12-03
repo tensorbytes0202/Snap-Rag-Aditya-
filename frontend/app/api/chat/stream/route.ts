@@ -168,7 +168,12 @@ export const POST = handle(async (request) => {
             state.sources = (event.sources as unknown[]) ?? [];
             break;
           case "verification":
-            state.verification = { supported: event.supported, details: event.verification };
+            state.verification = {
+              supported: event.supported,
+              complete: event.complete,
+              missingParts: event.missing_parts,
+              details: event.verification,
+            };
             state.confidence = typeof event.confidence === "number" ? event.confidence : null;
             state.signals = event.signals ?? null;
             break;
@@ -176,7 +181,11 @@ export const POST = handle(async (request) => {
             state.revisedAnswer = String(event.answer ?? "");
             state.citations = (event.citations as unknown[]) ?? state.citations;
             state.sources = (event.sources as unknown[]) ?? state.sources;
-            state.verification = { supported: event.supported };
+            state.verification = {
+              supported: event.supported,
+              complete: event.complete,
+              missingParts: event.missing_parts,
+            };
             state.confidence = typeof event.confidence === "number" ? event.confidence : state.confidence;
             state.signals = event.signals ?? state.signals;
             state.attempts = event.attempts ?? null;

@@ -197,7 +197,15 @@ export function ChatView({ conversationId: initialId, initialDocument }: { conve
           case "verification":
             patchLast((m) => ({
               ...m,
-              metadata: { ...m.metadata, verification: { supported: event.supported as boolean | null }, confidence: typeof event.confidence === "number" ? event.confidence : null },
+              metadata: {
+                ...m.metadata,
+                verification: {
+                  supported: event.supported as boolean | null,
+                  complete: event.complete as boolean | null,
+                  missingParts: event.missing_parts as string[] | undefined,
+                },
+                confidence: typeof event.confidence === "number" ? event.confidence : null,
+              },
             }));
             break;
           case "revised":
@@ -209,7 +217,11 @@ export function ChatView({ conversationId: initialId, initialDocument }: { conve
                 revised: true,
                 citations: (event.citations as AnswerMetadata["citations"]) ?? m.metadata?.citations,
                 sources: (event.sources as AnswerMetadata["sources"]) ?? m.metadata?.sources,
-                verification: { supported: event.supported as boolean | null },
+                verification: {
+                  supported: event.supported as boolean | null,
+                  complete: event.complete as boolean | null,
+                  missingParts: event.missing_parts as string[] | undefined,
+                },
                 confidence: typeof event.confidence === "number" ? event.confidence : m.metadata?.confidence,
               },
             }));

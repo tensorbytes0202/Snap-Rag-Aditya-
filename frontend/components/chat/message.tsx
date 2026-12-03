@@ -135,6 +135,7 @@ export function AssistantMessage({
   const meta = message.metadata;
   const citations = meta?.citations ?? [];
   const supported = meta?.verification?.supported;
+  const complete = meta?.verification?.complete;
   const confidence = typeof meta?.confidence === "number" ? meta.confidence : null;
   const persisted = !message.id.startsWith("tmp-");
 
@@ -220,12 +221,20 @@ export function AssistantMessage({
               <span
                 className={cn(
                   "ml-auto inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs",
-                  supported === false ? "bg-amber-500/10 text-amber-700 dark:text-amber-400" : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+                  supported === false || complete === false
+                    ? "bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                    : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
                 )}
-                title="Whether the answer's claims were found in the retrieved evidence"
+                title="Whether the answer is supported by evidence and answers all requested parts"
               >
-                {supported === false ? <ShieldAlert className="size-3.5" /> : <ShieldCheck className="size-3.5" />}
-                {supported === false ? "Not fully verified" : "Verified"}
+                {supported === false || complete === false
+                  ? <ShieldAlert className="size-3.5" />
+                  : <ShieldCheck className="size-3.5" />}
+                {complete === false
+                  ? "Incomplete"
+                  : supported === false
+                    ? "Not fully verified"
+                    : "Verified"}
                 {confidence != null ? ` · ${Math.round(confidence * 100)}%` : ""}
               </span>
             ) : null}
