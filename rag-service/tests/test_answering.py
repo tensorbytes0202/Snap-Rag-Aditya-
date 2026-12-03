@@ -5,7 +5,7 @@ import json
 import pytest
 
 from app.core.config import settings
-from app.services import abrag, answering, query_planner, query_router, query_service, verification_service
+from app.services import abrag, answering, query_context, query_planner, query_router, query_service, verification_service
 from app.services.abrag import Attempt, run_batches, score_answer, similarity_signal, spread_signal
 from app.services.query_runner import Retrieval
 
@@ -326,8 +326,8 @@ def pipeline(monkeypatch, llm, fake_embed):
         state.retrievals.append(overrides)
         return state.found
 
-    monkeypatch.setattr(query_service, "run_retrieval", run_retrieval)
-    monkeypatch.setattr(query_service, "recall_memory", lambda *a: state.memory)
+    monkeypatch.setattr(query_context, "run_retrieval", run_retrieval)
+    monkeypatch.setattr(query_context, "recall_memory", lambda *a: state.memory)
     monkeypatch.setattr(query_service, "get_cache", lambda key: state.cache.get(key))
     monkeypatch.setattr(query_service, "set_cache", lambda key, value: state.cache.update({key: value}))
 
@@ -338,13 +338,20 @@ def pipeline(monkeypatch, llm, fake_embed):
     return state
 
 
-def test_a_confident_answer_reads_one_batch(pipeline, llm):
+def test_followups_are_opt_in_and_generated_once_after_answer_selection(pipeline, llm, monkeypatch):
     response = query_service.process_query("What is X?", "d.pdf", user_id="u")
 
-    assert response["answer"] == "passage 0 about negligence" and response["followup_questions"] == ["one?", "two?", "three?"]
+    assert response["answer"] == "passage 0 about negligence" and response["followup_questions"] == []
     assert response["confidence"] >= settings.STOP_CONFIDENCE and [a["strategy"] for a in response["attempts"]] == ["initial"]
     assert set(response["signals"]) == {"model", "similarity", "spread"}
     assert len(llm.calls_matching("Advanced RAG Assistant")) == 1
+    assert not llm.calls_matching("Generate exactly 3 follow-up")
+
+    monkeypatch.setattr(settings, "FOLLOWUPS_ENABLED", True)
+    response = query_service.process_query("What is X?", "d.pdf", user_id="u")
+
+    assert response["followup_questions"] == ["one?", "two?", "three?"]
+    assert len(llm.calls_matching("Generate exactly 3 follow-up")) == 1
 
 
 def test_a_weak_answer_reads_a_deeper_batch_and_the_better_one_wins(pipeline, llm):

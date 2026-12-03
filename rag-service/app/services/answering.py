@@ -4,11 +4,9 @@ query share around the AB-RAG loop (see abrag).
 
 from app.core.config import settings
 from app.services.abrag import Attempt, score_answer
-from app.services.followup_service import generate_followups
 from app.services.generation_service import generate_answer
 from app.services.memory_retriever import memory_block
 from app.services.verification_service import verify_answer
-from app.utils.parallel import run_parallel
 
 
 UNVERIFIED_ANSWER = (
@@ -42,24 +40,12 @@ def check_answer(question: str, answer: str, found, memory, strategy: str) -> At
     return Attempt(strategy, answer, verification, confidence, found, signals)
 
 
-def make_attempt(question: str, found, memory, history, strategy: str, with_followups: bool = False) -> Attempt:
-    """One full attempt: generate from the fused context, then check it. The
-    follow-up questions are written beside the check, only when asked for
-    (a deeper attempt that does not win would waste them)."""
+def make_attempt(question: str, found, memory, history, strategy: str) -> Attempt:
+    """One full attempt: generate from the fused context, then check it."""
 
     answer = generate_answer(question, full_context(found, memory), found.query_type, history)
 
-    if not with_followups:
-        return check_answer(question, answer, found, memory, strategy)
-
-    attempt, followups = run_parallel(
-        lambda: check_answer(question, answer, found, memory, strategy),
-        lambda: generate_followups(question, answer),
-    )
-
-    attempt.followups = followups
-
-    return attempt
+    return check_answer(question, answer, found, memory, strategy)
 
 
 def flag_unverified(answer: str, verification: dict) -> str:

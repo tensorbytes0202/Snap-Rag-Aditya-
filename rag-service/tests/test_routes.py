@@ -1,6 +1,7 @@
-"""HTTP layer and the streaming graph, with the pipeline stubbed."""
+"""HTTP layer and the streaming query, with the pipeline stubbed."""
 
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -9,7 +10,7 @@ from fastapi.testclient import TestClient
 from app.api.routes import query as query_routes
 from app.core.config import settings
 from app.core.security import get_current_user_id
-from app.services import query_graph, session_store, snapshot_store
+from app.services import query_stream, session_store, snapshot_store
 from app.services.abrag import Attempt
 
 import main
@@ -20,6 +21,7 @@ def client(monkeypatch):
 
     main.app.dependency_overrides[get_current_user_id] = lambda: "alice"
     monkeypatch.setattr(query_routes, "get_active_document", lambda user_id: "d.pdf")
+    monkeypatch.setattr(query_routes, "is_document_indexed", lambda user_id, name: user_id == "alice" and name == "d.pdf")
     monkeypatch.setattr(query_routes, "after_turn", lambda user_id, chat_id: None)
 
     yield TestClient(main.app)
@@ -95,6 +97,20 @@ def test_query_on_a_missing_chat_is_404(client, monkeypatch):
     monkeypatch.setattr(query_routes, "process_query", lambda *a, **k: pytest.fail("must not run"))
 
     assert client.post("/query", json={"question": "q", "chat_id": "0" * 32}).status_code == 404
+
+
+@pytest.mark.parametrize("endpoint", ["/query", "/query/stream"])
+@pytest.mark.parametrize("active_document", [None, "bob-only.pdf"])
+def test_authenticated_query_requires_an_owned_active_document(client, monkeypatch, endpoint, active_document):
+    monkeypatch.setattr(query_routes, "get_active_document", lambda user_id: active_document)
+    monkeypatch.setattr(query_routes, "is_document_indexed", lambda user_id, name: user_id == "alice" and name == "d.pdf")
+    monkeypatch.setattr(query_routes, "process_query", lambda *a, **k: pytest.fail("query must not run"))
+    monkeypatch.setattr(query_routes, "stream_query", lambda *a, **k: pytest.fail("query must not run"))
+
+    response = client.post(endpoint, json={"question": "same question"})
+
+    assert response.status_code == 400
+    assert "Select an indexed PDF you own" in response.json()["detail"]
 
 
 def test_the_prompt_history_includes_turns_after_the_last_snapshot(client, monkeypatch):
@@ -184,10 +200,10 @@ def test_an_unexpected_stream_failure_is_reported_as_an_event(client, monkeypatc
     assert kinds == ["error", "done"]
 
 
-# ---------- the streaming graph ----------
+# ---------- streaming query ----------
 
-def stub_graph(monkeypatch, tokens=("The ", "answer."), first=0.95, revised=None, check_error=None):
-    """Patches the graph's collaborators; returns what was called."""
+def stub_stream(monkeypatch, tokens=("The ", "answer."), first=0.95, revised=None, check_error=None):
+    """Patches the streaming query's collaborators; returns what was called."""
 
     called = SimpleNamespace(retrievals=[], checks=0)
     retrieved = SimpleNamespace(
@@ -195,11 +211,17 @@ def stub_graph(monkeypatch, tokens=("The ", "answer."), first=0.95, revised=None
         query_type="EXPLANATION", sources=[{"document": "d.pdf", "page": 1}], plan={}, rewritten_question=["q"],
     )
 
-    def run_retrieval(question, active_document=None, on_step=None, *, owner_key, **overrides):
-        called.retrievals.append(overrides)
-        if on_step:
-            on_step("Understood the question")
-        return retrieved
+    def retrieve_context(question, active_document, session, user_id, **callbacks):
+        called.retrievals.append({"user_id": user_id})
+        callbacks["on_retrieval_step"]("Understood the question")
+        if session:
+            callbacks["on_memory_start"]()
+        callbacks["on_retrieval_complete"](retrieved)
+        memory = {
+            "turn": 3, "lambda": 0.4, "snapshots": [1], "sentences": [], "tokens": 0, "state_items": 2,
+            "state_text": "\n\nSTATE", "candidates": [{"text": "remembered", "source": "snapshot"}],
+        } if session else None
+        return retrieved, memory
 
     def check_answer(question, answer, found, memory, strategy):
         called.checks += 1
@@ -208,27 +230,24 @@ def stub_graph(monkeypatch, tokens=("The ", "answer."), first=0.95, revised=None
         return Attempt(strategy, answer, {"supported": first >= 0.8, "confidence": first}, first, found,
                        {"model": first})
 
-    monkeypatch.setattr(query_graph, "run_retrieval", run_retrieval)
-    monkeypatch.setattr(query_graph, "recall_memory", lambda *a, **k: {
-        "turn": 3, "lambda": 0.4, "snapshots": [1], "sentences": [], "tokens": 0, "state_items": 2,
-        "state_text": "\n\nSTATE", "candidates": [{"text": "remembered", "source": "snapshot"}]})
-    monkeypatch.setattr(query_graph, "stream_answer", lambda *a: iter(tokens))
-    monkeypatch.setattr(query_graph, "check_answer", check_answer)
+    monkeypatch.setattr(query_stream, "retrieve_context", retrieve_context)
+    monkeypatch.setattr(query_stream, "stream_answer", lambda *a: iter(tokens))
+    monkeypatch.setattr(query_stream, "check_answer", check_answer)
 
     if revised is not None:
-        monkeypatch.setattr(query_graph, "run_batches", lambda q, f, r, a: (revised, [{"strategy": "deeper"}]))
+        monkeypatch.setattr(query_stream, "run_batches", lambda q, f, r, a: (revised, [{"strategy": "deeper"}]))
 
     return called, retrieved
 
 
-def run_graph(session=("alice", "c1")):
-    return list(query_graph.stream_query("What is X?", "d.pdf", [], session, user_id="alice"))
+def run_stream(session=("alice", "c1")):
+    return list(query_stream.stream_query("What is X?", "d.pdf", [], session, user_id="alice"))
 
 
-def test_the_graph_streams_then_verifies(monkeypatch):
-    stub_graph(monkeypatch)
+def test_streaming_query_emits_tokens_then_verification(monkeypatch):
+    stub_stream(monkeypatch)
 
-    events = run_graph()
+    events = run_stream()
     kinds = [e["type"] for e in events]
 
     assert "".join(e["token"] for e in events if e["type"] == "token") == "The answer."
@@ -238,18 +257,18 @@ def test_the_graph_streams_then_verifies(monkeypatch):
     assert not any(e["type"] == "revised" for e in events)
 
 
-def test_the_graph_reports_the_recalled_memory(monkeypatch):
-    stub_graph(monkeypatch)
+def test_streaming_query_reports_the_recalled_memory(monkeypatch):
+    stub_stream(monkeypatch)
 
-    recalled = next(e for e in run_graph() if e.get("message") == "Memory recalled")
+    recalled = next(e for e in run_stream() if e.get("message") == "Memory recalled")
 
     assert recalled["detail"] == {"lambda": 0.4, "snapshots": 1, "sentences": 1, "state_items": 2}
 
 
 def test_without_a_chat_there_is_no_recall(monkeypatch):
-    stub_graph(monkeypatch)
+    stub_stream(monkeypatch)
 
-    messages = [e.get("message") for e in run_graph(session=None)]
+    messages = [e.get("message") for e in run_stream(session=None)]
 
     assert "Recalling verified memory of earlier turns" not in messages and "Memory recalled" not in messages
 
@@ -257,9 +276,9 @@ def test_without_a_chat_there_is_no_recall(monkeypatch):
 def test_a_low_confidence_answer_is_revised(monkeypatch):
     better = Attempt("corrective", "Better answer.", {"supported": True}, 0.9,
                      SimpleNamespace(sources=[{"document": "d.pdf", "page": 7}]))
-    stub_graph(monkeypatch, first=0.4, revised=better)
+    stub_stream(monkeypatch, first=0.4, revised=better)
 
-    events = run_graph()
+    events = run_stream()
     revised = next(e for e in events if e["type"] == "revised")
 
     assert revised["answer"] == "Better answer." and revised["confidence"] == 0.9
@@ -267,28 +286,89 @@ def test_a_low_confidence_answer_is_revised(monkeypatch):
 
 
 def test_a_revision_that_is_no_better_is_not_sent(monkeypatch):
-    called, retrieved = stub_graph(monkeypatch, first=0.4)
+    called, retrieved = stub_stream(monkeypatch, first=0.4)
 
     def keep_first(question, first, retrieve, attempt_from):
         return first, [first.summary()]
 
-    monkeypatch.setattr(query_graph, "run_batches", keep_first)
+    monkeypatch.setattr(query_stream, "run_batches", keep_first)
 
-    assert not any(e["type"] == "revised" for e in run_graph())
+    assert not any(e["type"] == "revised" for e in run_stream())
 
 
 def test_an_unavailable_check_leaves_the_delivered_answer_alone(monkeypatch):
-    stub_graph(monkeypatch, check_error=RuntimeError("gateway down"))
+    stub_stream(monkeypatch, check_error=RuntimeError("gateway down"))
 
-    events = run_graph()
+    events = run_stream()
 
     assert [e for e in events if e["type"] in ("verification", "revised", "error")] == []
 
 
 def test_nothing_found_ends_with_an_error_and_no_tokens(monkeypatch):
-    called, retrieved = stub_graph(monkeypatch)
+    called, retrieved = stub_stream(monkeypatch)
     retrieved.results = []
 
-    events = run_graph()
+    events = run_stream()
 
     assert [e["type"] for e in events if e["type"] in ("error", "token", "verification")] == ["error"]
+
+
+def test_streaming_retrieval_worker_exception_is_reported(monkeypatch):
+    def fail_retrieval(*args, **kwargs):
+        kwargs["on_retrieval_step"]("retrieval started")
+        raise RuntimeError("retrieval worker failed")
+
+    monkeypatch.setattr(query_stream, "retrieve_context", fail_retrieval)
+
+    events = list(query_stream.stream_query("q", "d.pdf", user_id="alice"))
+
+    assert events == [
+        {"type": "step", "message": "retrieval started"},
+        {"type": "error", "message": "retrieval worker failed"},
+    ]
+
+
+def test_streaming_generation_failure_is_reported(monkeypatch):
+    stub_stream(monkeypatch)
+
+    def fail_generation(*args, **kwargs):
+        raise RuntimeError("generation failed")
+
+    monkeypatch.setattr(query_stream, "stream_answer", fail_generation)
+
+    events = run_stream()
+
+    assert events[-1] == {"type": "error", "message": "generation failed"}
+    assert not any(event["type"] in ("verification", "revised") for event in events)
+
+
+def test_closing_stream_waits_for_worker_cleanup_without_leaking_threads(monkeypatch):
+    before = {thread.ident for thread in threading.enumerate()}
+    started, release = threading.Event(), threading.Event()
+    completed = []
+    retrieved = SimpleNamespace(results=[1], ranked_chunks=[1], top_context="DOC")
+
+    def retrieve_context(question, active_document, session, user_id, **callbacks):
+        callbacks["on_retrieval_step"]("Retrieval started")
+        started.set()
+        if not release.wait(2):
+            raise TimeoutError("test worker was not released")
+        completed.append(True)
+        return retrieved, None
+
+    monkeypatch.setattr(query_stream, "retrieve_context", retrieve_context)
+    stream = query_stream.stream_query("q", "d.pdf", user_id="alice")
+
+    assert next(stream) == {"type": "step", "message": "Retrieval started"}
+    assert started.wait(1)
+
+    release_timer = threading.Timer(0.05, release.set)
+    release_timer.start()
+    stream.close()
+    release_timer.join()
+
+    assert completed == [True]
+    assert not [
+        thread for thread in threading.enumerate()
+        if thread.ident not in before and thread.name.startswith("ThreadPoolExecutor")
+    ]

@@ -94,9 +94,8 @@ class Settings(BaseSettings):
     RERANKER_PROVIDER: str = "cross-encoder"
     FASTEMBED_RERANKER_MODEL: str = "Xenova/ms-marco-MiniLM-L-6-v2"
 
-    # Suggest follow-up questions with each answer (one extra LLM call). The benchmarks turn it off:
-    # the follow-ups play no part in the answer.
-    FOLLOWUPS_ENABLED: bool = True
+    # Follow-ups are not shown by the current clients, so avoid the extra LLM call by default.
+    FOLLOWUPS_ENABLED: bool = False
 
     # ==========================================
     # Embeddings

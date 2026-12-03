@@ -17,15 +17,19 @@ from app.core.config import settings
 from app.core.identity import owner_key
 from app.core.security import get_current_user_id
 from app.services import (
+    answering,
     bm_25_service,
     document_registry,
     document_service,
     memory_retriever,
+    query_service,
     query_runner,
+    query_stream,
     rate_limiter,
     session_store,
     snapshot_store,
 )
+from app.services.abrag import Attempt
 from app.services.document_paths import bm25_index_key, raw_pdf_key
 from app.services.snapshot_engine import create_snapshot
 from app.storage import (
@@ -594,6 +598,47 @@ def test_the_whole_retrieval_runs_on_stored_data_and_stays_inside_the_owner(inge
     nobody = query_runner.run_retrieval("quarterly revenue", "report.pdf", owner_key=owner_key("carol"))
 
     assert nobody.results == [] and nobody.bm25_chunks == []
+
+    answer_contexts = []
+    stream_contexts = []
+
+    def generate(question, context, *args):
+        answer_contexts.append(context)
+        return "The answer."
+
+    def check(question, answer, found, memory, strategy):
+        return Attempt(strategy, answer, {"supported": True, "confidence": 0.95}, 0.95, found, {"model": 0.95})
+
+    monkeypatch.setattr(answering, "generate_answer", generate)
+    monkeypatch.setattr(answering, "check_answer", check)
+    monkeypatch.setattr(query_service, "get_cache", lambda key: None)
+    monkeypatch.setattr(query_service, "set_cache", lambda *args: None)
+    monkeypatch.setattr(query_stream, "stream_answer", lambda question, context, *args: (
+        stream_contexts.append(context) or iter(["The answer."])
+    ))
+    monkeypatch.setattr(query_stream, "check_answer", check)
+
+    active_user = ["alice"]
+    main.app.dependency_overrides[get_current_user_id] = lambda: active_user[0]
+    try:
+        with TestClient(main.app) as client:
+            for user in ("alice", "bob"):
+                active_user[0] = user
+                batch = client.post("/query", json={"question": "quarterly revenue"})
+                streamed = client.post("/query/stream", json={"question": "quarterly revenue"})
+
+                assert batch.status_code == 200 and batch.json()["answer"] == "The answer."
+                assert streamed.status_code == 200 and '"type": "verification"' in streamed.text
+    finally:
+        main.app.dependency_overrides.pop(get_current_user_id, None)
+
+    for contexts, own, other in (
+        (answer_contexts, "Alice quarterly", "Bob holiday"),
+        (stream_contexts, "Alice quarterly", "Bob holiday"),
+    ):
+        assert len(contexts) == 2
+        assert own in contexts[0] and other not in contexts[0]
+        assert own not in contexts[1] and other in contexts[1]
 
 
 def test_one_user_cannot_reach_another_users_objects_through_the_store_layout(ingest):

@@ -55,6 +55,11 @@ the LLM endpoint are required for normal document answering.
 7. The turn is appended to the service chat log. Memory maintenance runs after the turn
    and does not block the answer.
 
+Batch and streaming requests share `query_context.retrieve_context` for owner-scoped
+retrieval and optional memory recall. The SSE path uses a small worker plus a thread-safe
+event queue to forward retrieval progress while both tasks run; answer tokens, verification,
+and confidence-gated revised answers retain their existing event contract without LangGraph.
+
 ```text
 PDF upload → extract/OCR → parent/child chunks → embeddings + owner metadata
                                          ├──► Qdrant
@@ -111,7 +116,7 @@ are separate blocks and do not consume the snapshot-memory budget.
 | Web UI and server APIs | `frontend/app/`, `frontend/components/`, `frontend/services/rag.ts` |
 | Frontend persistence and sessions | `frontend/prisma/schema.prisma`, `frontend/lib/` |
 | FastAPI routes and startup | `rag-service/main.py`, `rag-service/app/api/routes/`, `rag-service/app/core/` |
-| Query orchestration and cache | `rag-service/app/services/query_service.py`, `query_runner.py`, `abrag.py`, `rag-service/app/cache/` |
+| Query orchestration and cache | `rag-service/app/services/query_service.py`, `query_context.py`, `query_stream.py`, `query_runner.py`, `abrag.py`, `rag-service/app/cache/` |
 | Dense, keyword, fusion, reranking | `rag-service/app/services/retrieval_pipeline.py`, `bm_25_service.py`, `rrf_service.py`, `reranker_services.py`, `rag-service/app/repositories/vector_repository.py` |
 | Snapshot lifecycle and recall | `rag-service/app/services/context_monitor.py`, `snapshot_engine.py`, `snapshot_store.py`, `memory_retriever.py`, `reconstruction.py`, `memory_state.py`, `session_store.py` |
 | File persistence and integrity | `rag-service/app/storage/`, `rag-service/app/core/identity.py`; details in `STORAGE.md` |

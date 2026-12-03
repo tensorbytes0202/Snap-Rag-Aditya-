@@ -10,9 +10,9 @@ from app.core.exceptions import LLMProviderError
 from app.core.security import get_current_user_id
 from app.services.history import prompt_history
 from app.services.query_service import process_query
-from app.services.query_graph import stream_query
+from app.services.query_stream import stream_query
 from app.services.document_registry import get_active_document, is_document_indexed
-from app.services.rate_limiter import QuotaExceeded, consume, is_guest, refund
+from app.services.rate_limiter import QuotaExceeded, consume, refund
 from app.services.session_store import append_turn, chat_exists
 from app.services.snapshot_engine import after_turn
 
@@ -46,11 +46,10 @@ def _recent_history(user_id: str, chat_id: str | None) -> list[dict]:
 
 
 def _reserve_question(user_id: str, active_document: str | None) -> None:
-    """Demo guests need their own document selected and a question left;
-    one is reserved here and refunded if answering fails."""
+    """Require an indexed document owned by the caller before reserving quota."""
 
-    if is_guest(user_id) and (not active_document or not is_document_indexed(user_id, active_document)):
-        raise HTTPException(status_code=400, detail="Upload a PDF first, then ask about it.")
+    if not active_document or not is_document_indexed(user_id, active_document):
+        raise HTTPException(status_code=400, detail="Select an indexed PDF you own before asking.")
 
     try:
         consume(user_id, "queries")

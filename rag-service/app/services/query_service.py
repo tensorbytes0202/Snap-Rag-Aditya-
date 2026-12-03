@@ -9,21 +9,21 @@ from app.core.identity import owner_key as owner_key_of
 from app.services.abrag import run_batches
 from app.services.answering import make_attempt, present_answer
 from app.services.followup_service import generate_followups
-from app.services.memory_retriever import finalize_memory, recall_memory
+from app.services.memory_retriever import finalize_memory
+from app.services.query_context import retrieve_context
 from app.services.query_runner import run_retrieval
 from app.services.response_builder import (
     build_failure_response,
     build_success_response,
 )
 from app.services.retrieval_pipeline import build_citations
-from app.utils.parallel import run_parallel
 
 
 _log = logging.getLogger(__name__)
 
-# Part of every cache key: bump it when retrieval, prompts or verification
-# change, so answers cached by the old pipeline are not served any more.
-CACHE_VERSION = "4"
+# Part of every cache key: bump it when retrieval, prompts, verification or
+# response semantics change, so old pipeline responses are not served.
+CACHE_VERSION = "5"
 
 
 @traceable(name="rag_query", run_type="chain")
@@ -49,7 +49,8 @@ def process_query(
     # on Android.pdf would return the same cached response. With chat history
     # the answer depends on the conversation too, so the cache is skipped.
     cache_key = (
-        f"v{CACHE_VERSION}::{owner_key}::{active_document or 'ALL_OWN_DOCUMENTS'}"
+        f"v{CACHE_VERSION}::{owner_key}::followups={settings.FOLLOWUPS_ENABLED}"
+        f"::{active_document or 'ALL_OWN_DOCUMENTS'}"
         f"::{question.strip().lower()}"
     )
 
@@ -64,10 +65,7 @@ def process_query(
 
     # Document retrieval and memory recall only share the question, so they
     # run side by side; the memory is then packed against the document context.
-    found, memory = run_parallel(
-        lambda: run_retrieval(question, active_document, owner_key=owner_key),
-        (lambda: recall_memory(*session, question, active_document)) if session else (lambda: None),
-    )
+    found, memory = retrieve_context(question, active_document, session, user_id)
 
     if not found.ranked_chunks:
         metrics.inc("snaprag_queries_total", outcome="no_results")
@@ -75,7 +73,7 @@ def process_query(
 
     memory = finalize_memory(memory, found.top_context)
 
-    first = make_attempt(question, found, memory, history, "initial", with_followups=settings.FOLLOWUPS_ENABLED)
+    first = make_attempt(question, found, memory, history, "initial")
 
     best, attempts = run_batches(
         question,
@@ -84,7 +82,7 @@ def process_query(
         lambda deeper, strategy: make_attempt(question, deeper, memory, history, strategy),
     )
 
-    followups = best.followups if best.followups is not None else (generate_followups(question, best.answer) if settings.FOLLOWUPS_ENABLED else [])
+    followups = generate_followups(question, best.answer) if settings.FOLLOWUPS_ENABLED else []
 
     _log.debug("Verification: %s", best.verification)
 

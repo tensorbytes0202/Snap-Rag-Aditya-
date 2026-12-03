@@ -489,10 +489,10 @@ def test_the_answer_cache_key_includes_the_user(monkeypatch):
 
 
 def test_process_query_and_stream_query_require_a_user():
-    from app.services import query_graph
+    from app.services import query_stream
 
     with pytest.raises(TypeError):
         query_service.process_query("q", "report.pdf")
 
     with pytest.raises(TypeError):
-        list(query_graph.stream_query("q", "report.pdf"))
+        list(query_stream.stream_query("q", "report.pdf"))

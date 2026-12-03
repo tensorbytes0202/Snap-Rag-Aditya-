@@ -70,7 +70,6 @@ class Attempt:
     confidence: float
     found: object
     signals: dict = field(default_factory=dict)
-    followups: list | None = None
 
     @property
     def supported(self) -> bool:

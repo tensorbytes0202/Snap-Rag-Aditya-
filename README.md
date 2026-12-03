@@ -261,11 +261,15 @@ Requirements:
   `SNAPRAG_PLAN.md`).
 - Optional: [Tesseract OCR](https://github.com/UB-Mannheim/tesseract/wiki), for image-only PDF pages
 
+The Dev Container installs the backend and frontend dependencies, then starts Next.js on
+port 3000 and FastAPI on port 8001. Configure `.env` and start PostgreSQL separately as
+described below.
+
 ### 1. Install
 
 ```powershell
 python -m venv venv
-.\venv\Scripts\pip install -r rag-service\requirements.txt
+.\venv\Scripts\python.exe -m pip install -r rag-service\requirements.txt
 ```
 
 On macOS/Linux use `venv/bin/` instead of `.\venv\Scripts\`.
@@ -375,9 +379,9 @@ Two things to know:
   the UI history, but the service's log is append-only by design, so the earlier turn
   stays in its record.
 - **Isolation.** Next.js mints the service token on the server, with the signed-in user's
-  id, so the service's per-user document and chat isolation applies. The service searches
-  the whole collection when no document is active, so the web app never sends a question
-  without one of the user's own indexed documents.
+  id, so the service's per-user document and chat isolation applies. Both query endpoints
+  require an active document registered to that user; a missing or stale selection is
+  rejected rather than starting an all-documents search.
 
 ### 1. Database
 
@@ -408,7 +412,7 @@ Everything except `NEXT_PUBLIC_APP_NAME` stays on the server.
 
 ```powershell
 cd frontend
-npm install
+npm ci
 npx prisma migrate deploy        # create the tables (uses DIRECT_URL)
 npm run dev                      # http://localhost:3000 (Next picks the next free port if it is taken)
 ```
@@ -527,7 +531,7 @@ All are environment variables (see `rag-service/app/core/config.py`):
 | `MEMORY_ROOT` | unset | keep chats and memory elsewhere than `STORAGE_DIR` (benchmarks use a temp folder) |
 | `RECONSTRUCTION_MODEL` | `LLM_MODEL` | model that rebuilds and verifies memory |
 | `LLM_MAX_RETRIES` / `LLM_REQUESTS_PER_MINUTE` | 6 / 0 | retries with backoff on 429, 5xx and connection errors; client-side cap on requests a minute (0 = none) |
-| `FOLLOWUPS_ENABLED` | true | suggest follow-up questions with each answer (one extra LLM call; the benchmarks turn it off) |
+| `FOLLOWUPS_ENABLED` | false | opt in to suggested follow-up questions (one extra LLM call; current web clients do not display them) |
 
 ---
 
@@ -605,6 +609,10 @@ The run writes a results file and a Markdown report (accuracy with 95% intervals
 quality, cost, accuracy by question type, paired differences against SnapRAG, the questions
 SnapRAG got wrong). `--resume <file>` continues an interrupted run. The document must be
 uploaded (indexed) first.
+
+The backend and test dependencies live in `requirements.txt` and `requirements-dev.txt`.
+Install `requirements-benchmark.txt` only when exporting optional benchmark PDFs; it adds
+ReportLab without making it part of normal backend or test installs.
 
 ### The evidence for the paper, step by step
 

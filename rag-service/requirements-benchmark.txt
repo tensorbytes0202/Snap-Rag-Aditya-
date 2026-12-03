@@ -1,0 +1,2 @@
+-r requirements-dev.txt
+reportlab>=4        # optional PDF report export
