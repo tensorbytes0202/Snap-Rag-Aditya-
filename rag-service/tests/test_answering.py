@@ -5,6 +5,7 @@ import json
 import pytest
 
 from app.core.config import settings
+from app.prompts.generation_prompt import build_generation_prompt
 from app.services import abrag, answering, query_context, query_planner, query_router, query_service, verification_service
 from app.services.abrag import Attempt, run_batches, score_answer, similarity_signal, spread_signal
 from app.services.query_runner import Retrieval
@@ -24,7 +25,7 @@ def retrieval(passages=8, limit=3, query_type="EXPLANATION", rerank=(3.0, 1.0, 0
 
 
 def attempt(confidence, supported=True, strategy="initial", **kwargs):
-    return Attempt(strategy, "answer", {"supported": supported, "confidence": confidence, "reason": "r",
+    return Attempt(strategy, "answer", {"supported": supported, "complete": True, "confidence": confidence, "reason": "r",
                                         "unsupported_claims": ["claim one"]}, confidence, retrieval(**kwargs))
 
 
@@ -47,7 +48,7 @@ def test_similarity_is_the_closest_evidence_scaled(fake_embed):
 
 def test_confidence_is_the_weighted_mean_of_the_three_signals(fake_embed):
     found = retrieval(rerank=(4.0, -2.0), limit=2)
-    verification = {"supported": True, "confidence": 0.8}
+    verification = {"supported": True, "complete": True, "confidence": 0.8}
 
     confidence, signals = score_answer(found, "passage 0 about negligence", verification)
 
@@ -58,7 +59,7 @@ def test_confidence_is_the_weighted_mean_of_the_three_signals(fake_embed):
 def test_memory_counts_as_evidence(fake_embed):
     found = retrieval()
     answer = "your deadline is fifteen november"
-    verification = {"supported": True, "confidence": 0.9}
+    verification = {"supported": True, "complete": True, "confidence": 0.9}
 
     without = score_answer(found, answer, verification)[1]["similarity"]
     with_memory = score_answer(found, answer, verification, ["your deadline is fifteen november"])[1]["similarity"]
@@ -73,8 +74,26 @@ def test_an_unsupported_answer_can_never_reach_the_threshold(fake_embed):
     assert confidence == settings.STOP_CONFIDENCE - 0.01
 
 
+def test_missing_required_fact_caps_confidence_even_when_similarity_and_spread_saturate(fake_embed):
+    found = retrieval(rerank=(4.0, -2.0), limit=2)
+    confidence, signals = score_answer(
+        found,
+        "passage 0 about negligence",
+        {"supported": True, "complete": False, "confidence": 1.0},
+    )
+
+    assert signals["model"] == 1.0
+    assert signals["similarity"] == 1.0
+    assert signals["spread"] == 1.0
+    assert confidence == settings.STOP_CONFIDENCE - 0.01
+
+
 def test_conversation_answers_rest_on_the_checker_alone(fake_embed):
-    confidence, signals = score_answer(retrieval(query_type="CONVERSATION"), "anything", {"supported": True, "confidence": 0.95})
+    confidence, signals = score_answer(
+        retrieval(query_type="CONVERSATION"),
+        "anything",
+        {"supported": True, "complete": True, "confidence": 0.95},
+    )
 
     assert confidence == 0.95 and signals == {"model": 0.95}
 
@@ -176,6 +195,31 @@ def test_the_best_attempt_wins_not_the_latest(llm):
     assert best.confidence == 0.7 and len(log) == 3
 
 
+def test_answer_stays_incomplete_when_additional_retrieval_cannot_find_the_missing_fact(fake_embed):
+    found = retrieval(passages=8, limit=3)
+    found.config["batches"] = 1
+    verification = {
+        "supported": True,
+        "complete": False,
+        "confidence": 1.0,
+        "missing_parts": ["the locality"],
+    }
+    confidence, signals = score_answer(found, "passage 0 about negligence", verification)
+    first = Attempt("initial", "passage 0 about negligence", verification, confidence, found, signals)
+    deeper = found.deeper(2)
+    recorder = Recorder([
+        Attempt("deeper", first.answer, verification, confidence, deeper, signals),
+    ])
+
+    best, log = run(first, recorder)
+
+    assert recorder.strategies == ["deeper"]
+    assert len(log) == 2
+    assert best.supported is True
+    assert best.complete is False
+    assert best.confidence == settings.STOP_CONFIDENCE - 0.01
+
+
 def test_the_budget_is_the_intents_and_capped_by_the_setting(llm, monkeypatch):
     recorder = Recorder([attempt(0.1)] * 5)
 
@@ -225,10 +269,87 @@ def test_refinement_falls_back_to_the_unsupported_claims(llm):
     assert abrag.refine_queries("q", weak) == ["the operator may presume the walker will move away"]
 
 
+def test_refinement_uses_missing_answer_parts_when_no_unsupported_claim_is_listed(llm):
+    llm.reply("found problems with the answer", json.dumps({"queries": ["named locality Brahmpur"]}))
+    weak = attempt(0.6)
+    weak.verification.update(unsupported_claims=[], missing_parts=["the named locality"])
+
+    assert abrag.refine_queries("q", weak) == ["named locality Brahmpur"]
+
+
+def test_refinement_falls_back_to_missing_parts_when_the_model_returns_no_queries(llm):
+    llm.reply("found problems with the answer", json.dumps({"queries": []}))
+    weak = attempt(0.6)
+    weak.verification.update(unsupported_claims=[], missing_parts=["the named locality of Brahmpur"])
+
+    assert abrag.refine_queries("q", weak) == ["the named locality of Brahmpur"]
+
+
 # ---------- verifier ----------
 
+def test_incomplete_answer_cannot_pass_confidence_gate_or_stop_batching(monkeypatch, fake_embed):
+    verification = {
+        "supported": True,
+        "complete": False,
+        "confidence": 0.99,
+        "unsupported_claims": [],
+        "missing_parts": ["the named locality of Brahmpur"],
+        "required_parts": [
+            {"part": "the house name", "addressed": True, "answer_excerpt": "Prem Nivas"},
+            {"part": "the locality", "addressed": False, "answer_excerpt": ""},
+        ],
+    }
+
+    def fake_chat(messages, **_kwargs):
+        prompt = " ".join(messages[0]["content"].split())
+        assert "separately verify whether the generated answer is supported" in prompt
+        assert "Set complete=true only when every explicit part of the question is answered" in prompt
+        assert "set complete=false and list the missing part in missing_parts" in prompt
+        assert '"required_parts"' in prompt and '"answer_excerpt"' in prompt
+        assert "do not require unrelated details" in prompt
+        assert "Pasand Bagh" in prompt
+        return {"message": {"content": json.dumps(verification)}}
+
+    monkeypatch.setattr(verification_service, "chat", fake_chat)
+    answer = "The wedding was held at Prem Nivas, in the quietest area of Brahmpur."
+    checked = verification_service.verify_answer(
+        "Which house, and in which locality of Brahmpur?",
+        answer,
+        "Prem Nivas was in Pasand Bagh, Brahmpur.",
+    )
+    monkeypatch.setattr(settings, "CONF_W_MODEL", 1.0)
+    monkeypatch.setattr(settings, "CONF_W_SIMILARITY", 0.0)
+    monkeypatch.setattr(settings, "CONF_W_SPREAD", 0.0)
+    confidence, _ = score_answer(retrieval(), answer, checked)
+    first = Attempt("initial", answer, checked, confidence, retrieval())
+    recorder = Recorder([attempt(0.9, strategy="deeper")])
+
+    best, _ = run(first, recorder)
+
+    assert checked["supported"] is True
+    assert checked["complete"] is False
+    assert confidence == settings.STOP_CONFIDENCE - 0.01
+    assert recorder.strategies == ["deeper"]
+    assert best.confidence == 0.9
+
+
+def test_generation_prompt_uses_only_supporting_page_citations():
+    prompt = build_generation_prompt(
+        "Why did the host change?",
+        "[Source: book.pdf, PDF page 11]\nA relevant passage.",
+        "FACTUAL",
+    )
+
+    assert "never copy it into the answer" in prompt
+    assert "exactly this form: (PDF p. N)" in prompt
+    assert "that directly supports that statement" in prompt
+
+
 def test_an_entity_mismatch_makes_the_answer_unsupported(llm):
-    llm.reply("expert RAG verification", json.dumps({"supported": True, "confidence": 0.99, "entity_mismatch": True}))
+    llm.reply("expert RAG verification", json.dumps({
+        "supported": True, "complete": True, "confidence": 0.99, "entity_mismatch": True,
+        "required_parts": [{"part": "the statement", "addressed": True, "answer_excerpt": "Romney Marsh"}],
+    }))
 
     assert verification_service.verify_answer("What did Templeton say?", "Romney Marsh ...", "ctx")["supported"] is False
 
@@ -245,10 +366,82 @@ def test_a_verification_that_is_valid_json_but_not_an_object_is_unsupported(llm)
     assert verification_service.verify_answer("q", "a", "ctx")["supported"] is False
 
 
+def test_verification_without_an_explicit_completeness_verdict_fails_closed(llm):
+    llm.reply("expert RAG verification", json.dumps({"supported": True, "confidence": 0.95}))
+
+    checked = verification_service.verify_answer("Which locality?", "A quiet area.", "Brahmpur.")
+
+    assert checked["supported"] is True
+    assert checked["complete"] is False
+    assert checked["missing_parts"] == [
+        "The verifier could not confirm every required answer component."
+    ]
+
+
+def test_verifier_derives_completeness_from_each_required_part(llm):
+    llm.reply("expert RAG verification", json.dumps({
+        "supported": True,
+        "complete": True,
+        "confidence": 1.0,
+        "missing_parts": [],
+        "required_parts": [
+            {"part": "what happened to the bill", "addressed": True, "answer_excerpt": "The bill passed."},
+            {"part": "what the smaller parties did", "addressed": False, "answer_excerpt": ""},
+        ],
+    }))
+
+    checked = verification_service.verify_answer(
+        "What happened to the bill and what did the smaller parties do?",
+        "The bill passed.",
+        "The bill passed.",
+    )
+
+    assert checked["supported"] is True
+    assert checked["complete"] is False
+    assert checked["missing_parts"] == ["what the smaller parties did"]
+
+
+def test_verifier_accepts_supported_complete_answer_with_component_excerpts(llm):
+    llm.reply("expert RAG verification", json.dumps({
+        "supported": True,
+        "complete": True,
+        "confidence": 0.95,
+        "missing_parts": [],
+        "required_parts": [
+            {"part": "the rule", "addressed": True, "answer_excerpt": "Rule Alpha"},
+            {"part": "the section", "addressed": True, "answer_excerpt": "section Beta"},
+        ],
+    }))
+
+    checked = verification_service.verify_answer(
+        "What rule and section are named?",
+        "Rule Alpha applies in section Beta.",
+        "Rule Alpha applies in section Beta.",
+    )
+
+    assert checked["supported"] is True
+    assert checked["complete"] is True
+    assert checked["missing_parts"] == []
+
+
 # ---------- presenting ----------
 
 def test_a_supported_answer_is_shown_as_generated():
     assert answering.present_answer(attempt(0.9)) == "answer"
+
+
+def test_a_supported_but_incomplete_answer_shows_the_missing_requested_part():
+    incomplete = attempt(0.79)
+    incomplete.verification.update(
+        complete=False,
+        missing_parts=["the named locality of Brahmpur"],
+    )
+
+    shown = answering.present_answer(incomplete)
+
+    assert shown.startswith("answer")
+    assert "answer is incomplete" in shown
+    assert "the named locality of Brahmpur" in shown
 
 
 def test_an_unsupported_answer_lists_what_could_not_be_confirmed(monkeypatch):
@@ -331,7 +524,14 @@ def pipeline(monkeypatch, llm, fake_embed):
     monkeypatch.setattr(query_service, "get_cache", lambda key: state.cache.get(key))
     monkeypatch.setattr(query_service, "set_cache", lambda key, value: state.cache.update({key: value}))
 
-    llm.reply("expert RAG verification", json.dumps({"supported": True, "confidence": 0.95}))
+    llm.reply("expert RAG verification", json.dumps({
+        "supported": True,
+        "complete": True,
+        "confidence": 0.95,
+        "required_parts": [
+            {"part": "the answer", "addressed": True, "answer_excerpt": "passage 0 about negligence"},
+        ],
+    }))
     llm.reply("Generate exactly 3 follow-up", "one?\ntwo?\nthree?")
     llm.reply("Advanced RAG Assistant", "passage 0 about negligence")
 
@@ -342,6 +542,7 @@ def test_followups_are_opt_in_and_generated_once_after_answer_selection(pipeline
     response = query_service.process_query("What is X?", "d.pdf", user_id="u")
 
     assert response["answer"] == "passage 0 about negligence" and response["followup_questions"] == []
+    assert response["answer_complete"] is True
     assert response["confidence"] >= settings.STOP_CONFIDENCE and [a["strategy"] for a in response["attempts"]] == ["initial"]
     assert set(response["signals"]) == {"model", "similarity", "spread"}
     assert len(llm.calls_matching("Advanced RAG Assistant")) == 1
@@ -354,9 +555,55 @@ def test_followups_are_opt_in_and_generated_once_after_answer_selection(pipeline
     assert len(llm.calls_matching("Generate exactly 3 follow-up")) == 1
 
 
+def test_query_response_preserves_supported_but_incomplete_answer_status(pipeline, monkeypatch):
+    incomplete = Attempt(
+        "initial",
+        "The wedding was held in the quietest area of Brahmpur.",
+        {
+            "supported": True,
+            "complete": False,
+            "missing_parts": ["the named locality of Brahmpur"],
+            "confidence": 0.79,
+        },
+        0.79,
+        pipeline.found,
+        {"model": 0.79, "similarity": 0.7, "spread": 0.5},
+    )
+    monkeypatch.setattr(query_service, "make_attempt", lambda *args, **kwargs: incomplete)
+    monkeypatch.setattr(
+        query_service,
+        "run_batches",
+        lambda question, first, retrieve, attempt_from: (first, [first.summary()]),
+    )
+
+    response = query_service.process_query("Which locality?", "d.pdf", user_id="u")
+
+    assert response["verification"]["supported"] is True
+    assert response["answer_complete"] is False
+    assert response["missing_parts"] == ["the named locality of Brahmpur"]
+    assert "answer is incomplete" in response["answer"]
+
+
 def test_a_weak_answer_reads_a_deeper_batch_and_the_better_one_wins(pipeline, llm):
-    replies = iter([{"supported": False, "confidence": 0.4, "unsupported_claims": ["c"]},
-                    {"supported": True, "confidence": 0.95}])
+    replies = iter([
+        {
+            "supported": False,
+            "complete": True,
+            "confidence": 0.4,
+            "unsupported_claims": ["c"],
+            "required_parts": [
+                {"part": "the answer", "addressed": True, "answer_excerpt": "passage 0 about negligence"},
+            ],
+        },
+        {
+            "supported": True,
+            "complete": True,
+            "confidence": 0.95,
+            "required_parts": [
+                {"part": "the answer", "addressed": True, "answer_excerpt": "passage 0 about negligence"},
+            ],
+        },
+    ])
     llm.rules = [r for r in llm.rules if r[0] != "expert RAG verification"]
     llm.reply("expert RAG verification", lambda prompt: json.dumps(next(replies)))
 

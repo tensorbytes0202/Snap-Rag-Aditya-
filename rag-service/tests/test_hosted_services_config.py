@@ -1,5 +1,7 @@
 """Hosted Qdrant / Redis configuration and the Redis key namespace."""
 
+import asyncio
+
 import redis
 
 from app.api.dependencies import qdrant as qdrant_dependency
@@ -136,6 +138,49 @@ def test_filtered_fields_get_payload_indexes_for_qdrant_cloud():
     finally:
         vector_repository.client = original
 
-    # every field the repository filters on (document_name, batch_id, page)
+    # Every field the repository filters on, including the tenant owner.
     fields = {field for _, field in calls}
-    assert {"document_name", "batch_id", "page"} <= fields
+    assert {"owner_key", "document_name", "batch_id", "page"} <= fields
+
+
+def test_existing_collection_gets_owner_index_without_recreation(monkeypatch):
+    from qdrant_client.models import PayloadSchemaType
+    from app.repositories import vector_repository
+
+    calls = []
+
+    class ExistingCollection:
+        def get_collections(self):
+            name = vector_repository.COLLECTION_NAME
+            return type("C", (), {"collections": [type("N", (), {"name": name})]})()
+
+        def create_collection(self, **kwargs):
+            raise AssertionError("an existing collection must not be recreated")
+
+        def create_payload_index(self, collection_name, field_name, field_schema):
+            calls.append((collection_name, field_name, field_schema))
+
+    monkeypatch.setattr(vector_repository, "client", ExistingCollection())
+
+    vector_repository.create_collection()
+
+    assert (vector_repository.COLLECTION_NAME, "owner_key", PayloadSchemaType.KEYWORD) in calls
+
+
+def test_service_startup_ensures_qdrant_payload_indexes(monkeypatch):
+    import importlib
+
+    lifespan = importlib.import_module("app.core.lifespan")
+    calls = []
+    monkeypatch.setattr(lifespan, "get_embedding_model", lambda: None)
+    monkeypatch.setattr(lifespan, "get_cross_encoder", lambda: None)
+    monkeypatch.setattr(lifespan, "create_collection", lambda: calls.append("ensure"))
+    monkeypatch.setattr(lifespan.os, "makedirs", lambda *_args, **_kwargs: None)
+
+    async def start_and_stop():
+        async with lifespan.lifespan(None):
+            pass
+
+    asyncio.run(start_and_stop())
+
+    assert calls == ["ensure"]

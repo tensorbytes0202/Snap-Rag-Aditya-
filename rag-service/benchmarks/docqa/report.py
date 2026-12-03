@@ -114,7 +114,10 @@ def _by_arch(rows):
 
 
 def _answered(rows):
-    return [r for r in rows if "error" not in r and "correct" in r]
+    return [
+        r for r in rows
+        if r.get("status", "success") == "success" and "error" not in r and "correct" in r
+    ]
 
 
 # ---------- paired comparison ----------
@@ -139,7 +142,7 @@ def _pairs(headline, names, grouped):
     Holm-adjusted p-values added per metric across the whole family."""
 
     def rows_of(name):
-        return {r["id"]: r for r in grouped[name] if "error" not in r}
+        return {r["id"]: r for r in _answered(grouped[name])}
 
     head = rows_of(headline)
     table = {}
@@ -250,6 +253,16 @@ def render(result: dict, dataset: dict | None = None) -> str:
             + ", ".join(f"{n} {t}" for t, n in sorted(counts.items())) + f" ({unans} unanswerable or false-premise). "
             "Scoring is by fixed patterns, not by an LLM judge.", ""]
 
+    if any("status" in row for row in result["rows"]):
+        status_values = ("success", "failed", "rate_limited", "skipped", "pending")
+        out += ["## Question status", "",
+                "Only successful rows contribute to answer-quality and verifier summaries. Failed, rate-limited, skipped and pending rows remain visible here.", "",
+                _table(["Architecture", *status_values],
+                       [[f"`{name}`"] + [
+                           sum(row.get("status") == status for row in grouped[name])
+                           for status in status_values
+                       ] for name in everything]), ""]
+
     # ---- dataset
     if used:
         pages = [p for q in used for p in q["pages"]]
@@ -259,11 +272,21 @@ def render(result: dict, dataset: dict | None = None) -> str:
                 f"gold pages that hold them ({len(set(pages))} distinct pages, from page {min(pages)} to {max(pages)}). "
                 "Multi-hop questions need facts from two or more pages that are not neighbours."]
 
-        if len(used) < total:
+        if len(used) < total and meta.get("sample") is not None:
             step = total / len(used)
             out += [f"This is an evenly spaced sample of {len(used)} of the dataset's {total} questions (question i of the sample is question "
                     f"floor(i x {step:.2f}) of the dataset, `--sample {len(used)}`). It was chosen by position, not by any result, only to fit "
                     "the free-tier request limit, and is the same for every architecture."]
+        elif len(used) < total:
+            selected_ids = meta.get("ids") or [question["id"] for question in used]
+            id_summary = (
+                " Selected IDs: " + ", ".join(str(question_id) for question_id in selected_ids) + "."
+                if len(selected_ids) <= 20 else " The selected IDs are recorded in the result metadata."
+            )
+            out += [
+                f"This is a targeted subset of {len(used)} of the dataset's {total} questions, not a random or evenly spaced sample."
+                + id_summary
+            ]
 
         out += ["", _table(["Question type", "Easy", "Medium", "Hard", "Total"],
                            [[t] + [sum(1 for q in used if q["type"] == t and q["difficulty"] == d) for d in ("easy", "medium", "hard")]
@@ -340,7 +363,7 @@ def render(result: dict, dataset: dict | None = None) -> str:
                          _count(stats[n]["refusal"])] for n in answering]), ""]
 
     # ---- retrieval quality
-    retrievers = [n for n in everything if any(p > 0 for p in stats[n]["passages"])]     # not the no-retrieval baseline
+    retrievers = [n for n in everything if n != "closed_book"]     # include retrievers with zero hits
     main_retrievers = [n for n in retrievers if n not in DIAGNOSTIC]
     out += ["## Retrieval quality", "",
             "Context recall = share of required facts present in the pages the LLM read. Page hit = a gold page was read. "
@@ -349,6 +372,115 @@ def render(result: dict, dataset: dict | None = None) -> str:
                    [[f"`{n}`", _cell(stats[n]["ctx"], n in _best({m: _mean(stats[m]["ctx"]) for m in main_retrievers})), _cell(stats[n]["page_hit"]),
                      _pct(_mean(stats[n]["page_recall"])), _num(_mean(stats[n]["passages"])), _num(_mean(stats[n]["chars"]), "{:,.0f}")]
                     for n in main_retrievers]), ""]
+
+    answer_architectures = [name for name in names if any(
+        row.get("status", "success") == "success" and row.get("answer") is not None
+        for row in grouped[name]
+    )]
+    if answer_architectures:
+        def metric_cell(name, key):
+            values = [
+                row[key] for row in grouped[name]
+                if row.get("status", "success") == "success"
+                and row.get("answer") is not None
+                and row.get(key) is not None
+            ]
+            return _cell(values)
+
+        citation_rows = []
+        for name in answer_architectures:
+            answer_rows = [
+                row for row in grouped[name]
+                if row.get("status", "success") == "success" and row.get("answer") is not None
+            ]
+            verified_rows = [
+                row for row in answer_rows
+                if row.get("evaluation_verification_status") == "ok"
+                and isinstance(row.get("answer_faithful"), bool)
+            ]
+            unsupported_counts = [
+                row["unsupported_claim_count"]
+                for row in verified_rows
+                if row.get("unsupported_claim_count") is not None
+            ]
+            citation_rows.append([
+                f"`{name}`",
+                metric_cell(name, "citation_precision"),
+                metric_cell(name, "citation_recall"),
+                metric_cell(name, "citation_page_accuracy"),
+                metric_cell(name, "citation_coverage"),
+                metric_cell(name, "invalid_citation_rate"),
+                metric_cell(name, "unsupported_citation_rate"),
+                _cell([float(row["answer_faithful"]) for row in verified_rows]),
+                metric_cell(name, "answer_complete"),
+                _cell([float(bool(row.get("unsupported_claims"))) for row in verified_rows]),
+                _num(_mean(unsupported_counts)),
+                f"{len(verified_rows)}/{len(answer_rows)}",
+            ])
+
+        out += [
+            "## Citation and answer faithfulness", "",
+            "Citation precision is the share of answer page citations that resolve to retrieved sources; citation recall is the share of gold pages cited. "
+            "Citation page accuracy checks cited pages against gold pages. Unsupported citation rate is a deterministic check that a cited source contains at least one expected fact pattern; it is not statement-level entailment. "
+            "Faithfulness is the shared post-hoc verifier's answer-level verdict against retrieved context; completeness is reported separately and means all requested parts were answered at the requested specificity. Unsupported-answer rate is the share of verified answers for which it lists one or more unsupported claims; claim lists are capped by the verifier prompt, so this is not a per-claim precision estimate. "
+            "Verifier verdicts are not independent gold labels.", "",
+            _table([
+                "Architecture", "Citation precision", "Citation recall", "Citation page accuracy",
+                "Citation coverage", "Invalid citation rate", "Unsupported citation rate",
+                "Faithful answers", "Complete answers", "Unsupported-answer rate", "Unsupported claims / answer",
+                "Verified / answered",
+            ], citation_rows), "",
+        ]
+
+        type_names = [
+            kind for kind in TYPES + ("false_premise", "unanswerable")
+            if any(row.get("type") == kind for name in answer_architectures for row in grouped[name])
+        ]
+        faithfulness_by_type = []
+        completeness_by_type = []
+        for name in answer_architectures:
+            faithfulness_by_type.append([
+                f"`{name}`",
+                *[
+                    _cell([
+                        float(row["answer_faithful"])
+                        for row in grouped[name]
+                        if row.get("status", "success") == "success"
+                        and row.get("type") == kind
+                        and row.get("evaluation_verification_status") == "ok"
+                        and isinstance(row.get("answer_faithful"), bool)
+                    ])
+                    for kind in type_names
+                ],
+            ])
+            completeness_by_type.append([
+                f"`{name}`",
+                *[
+                    _cell([
+                        float(row["answer_complete"])
+                        for row in grouped[name]
+                        if row.get("status", "success") == "success"
+                        and row.get("type") == kind
+                        and row.get("evaluation_verification_status") == "ok"
+                        and isinstance(row.get("answer_complete"), bool)
+                    ])
+                    for kind in type_names
+                ],
+            ])
+        out += [
+            "### Verified faithfulness by question type", "",
+            _table(
+                ["Architecture"] + type_names,
+                faithfulness_by_type,
+            ),
+            "",
+            "### Answer completeness by question type", "",
+            _table(
+                ["Architecture"] + type_names,
+                completeness_by_type,
+            ),
+            "",
+        ]
 
     kinds = [t for t in TYPES if any(r["type"] == t and "context_recall" in r for r in grouped[everything[0]])]
     sizes = [sum(1 for r in grouped[everything[0]] if r["type"] == t and "context_recall" in r) for t in kinds]
@@ -391,21 +523,50 @@ def render(result: dict, dataset: dict | None = None) -> str:
         # ---- the confidence check
         checked = [n for n in answering if any("supported" in r for r in grouped[n])]
         if checked:
+            confidence_threshold = (meta.get("confidence_thresholds") or {}).get("stop")
+            if not isinstance(confidence_threshold, (int, float)) or isinstance(confidence_threshold, bool):
+                confidence_threshold = None
+
+            def threshold_passed(row):
+                confidence = row.get("confidence")
+                if confidence_threshold is None or not isinstance(confidence, (int, float)) or isinstance(confidence, bool):
+                    return None
+                return confidence >= confidence_threshold
+
             def split(n, flag):
-                return [float(r["correct"]) for r in _answered(grouped[n]) if r.get("supported") is flag]
+                return [
+                    float(r["correct"])
+                    for r in _answered(grouped[n])
+                    if threshold_passed(r) is flag
+                ]
 
             def confidence_auroc(n):
-                rows = [r for r in _answered(grouped[n]) if r.get("confidence") is not None]
+                rows = [
+                    r for r in _answered(grouped[n])
+                    if isinstance(r.get("confidence"), (int, float)) and not isinstance(r.get("confidence"), bool)
+                ]
                 value = S.auroc([r["confidence"] for r in rows], [int(r["correct"]) for r in rows])
                 return "-" if value is None else f"{value:.2f}"
 
+            threshold_label = (
+                f"Reached stop threshold ({confidence_threshold:g})"
+                if confidence_threshold is not None else "Reached stop threshold"
+            )
+            threshold_note = (
+                f"The configured stop threshold is {confidence_threshold:g}. "
+                if confidence_threshold is not None
+                else "The configured stop threshold was not recorded, so threshold-pass counts are unavailable. "
+            )
             out += ["## Confidence check", "",
-                    "The AB-RAG checker judges whether the retrieved text supports the answer and gives a confidence; an answer below the stopping threshold "
-                    "triggers another batch of pages. A useful check separates right from wrong answers: accuracy should be higher among the answers that pass, and AUROC "
+                    threshold_note + "Verifier support and confidence-threshold passage are reported separately. An answer below the stopping threshold "
+                    "triggers another batch of pages. A useful check separates right from wrong answers: accuracy should be higher among threshold-passing answers, and AUROC "
                     "should be well above 0.5.", "",
-                    _table(["Architecture", "Mean confidence", "Passed the check", "Accuracy when passed", "Accuracy when not passed", "AUROC of confidence"],
+                    _table(["Architecture", "Mean confidence", "Verifier says supported", threshold_label,
+                            "Accuracy among threshold passes", "Accuracy below threshold", "AUROC of confidence"],
                            [[f"`{n}`", _num(_mean([r.get("confidence") for r in grouped[n]]), "{:.2f}"),
-                             _count([float(r["supported"]) for r in grouped[n] if "supported" in r]), _cell(split(n, True)), _cell(split(n, False)),
+                             _count([float(r["supported"]) for r in grouped[n] if isinstance(r.get("supported"), bool)]),
+                             _count([float(threshold_passed(r)) for r in grouped[n] if threshold_passed(r) is not None]),
+                             _cell(split(n, True)), _cell(split(n, False)),
                              confidence_auroc(n)] for n in checked]), ""]
 
         for n in [n for n in answering if any("route" in r for r in grouped[n])]:

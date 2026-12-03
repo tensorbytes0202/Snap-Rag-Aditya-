@@ -53,21 +53,43 @@ def flag_unverified(answer: str, verification: dict) -> str:
     confirm from the retrieved text."""
 
     claims = verification.get("unsupported_claims")
+    missing = verification.get("missing_parts")
 
-    listed = "\n".join(f"- {claim}" for claim in claims if isinstance(claim, str)) if isinstance(claims, list) else ""
+    details = (
+        [claim for claim in claims if isinstance(claim, str)]
+        if isinstance(claims, list) else []
+    )
+    if isinstance(missing, list):
+        details.extend(f"Missing requested part: {part}" for part in missing if isinstance(part, str))
+    listed = "\n".join(f"- {detail}" for detail in details)
 
     return (
         f"{answer}\n\n---\n"
-        "⚠️ Parts of this answer could not be confirmed from the retrieved text"
+        "⚠️ This answer could not be fully confirmed or completed from the retrieved text"
+        + (f":\n{listed}" if listed else ".")
+    )
+
+
+def flag_incomplete(answer: str, verification: dict) -> str:
+    missing = verification.get("missing_parts")
+    listed = (
+        "\n".join(f"- {part}" for part in missing if isinstance(part, str))
+        if isinstance(missing, list) else ""
+    )
+    return (
+        f"{answer}\n\n---\n"
+        "⚠️ This answer is incomplete because requested details were not recovered"
         + (f":\n{listed}" if listed else ".")
     )
 
 
 def present_answer(attempt: Attempt) -> str:
-    """The answer to show: as generated when supported, otherwise flagged (or
-    replaced, with DROP_UNVERIFIED_ANSWERS)."""
+    """Show supported complete answers plainly; flag incomplete or unsupported ones."""
 
-    if attempt.supported:
-        return attempt.answer
+    if not attempt.supported:
+        return UNVERIFIED_ANSWER if settings.DROP_UNVERIFIED_ANSWERS else flag_unverified(attempt.answer, attempt.verification)
 
-    return UNVERIFIED_ANSWER if settings.DROP_UNVERIFIED_ANSWERS else flag_unverified(attempt.answer, attempt.verification)
+    if not attempt.complete:
+        return flag_incomplete(attempt.answer, attempt.verification)
+
+    return attempt.answer

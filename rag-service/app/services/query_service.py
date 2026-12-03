@@ -9,7 +9,7 @@ from app.core.identity import owner_key as owner_key_of
 from app.services.abrag import run_batches
 from app.services.answering import make_attempt, present_answer
 from app.services.followup_service import generate_followups
-from app.services.memory_retriever import finalize_memory
+from app.services.memory_retriever import finalize_memory, memory_block
 from app.services.query_context import retrieve_context
 from app.services.query_runner import run_retrieval
 from app.services.response_builder import (
@@ -23,7 +23,7 @@ _log = logging.getLogger(__name__)
 
 # Part of every cache key: bump it when retrieval, prompts, verification or
 # response semantics change, so old pipeline responses are not served.
-CACHE_VERSION = "5"
+CACHE_VERSION = "6"
 
 
 @traceable(name="rag_query", run_type="chain")
@@ -66,12 +66,11 @@ def process_query(
     # Document retrieval and memory recall only share the question, so they
     # run side by side; the memory is then packed against the document context.
     found, memory = retrieve_context(question, active_document, session, user_id)
-
-    if not found.ranked_chunks:
-        metrics.inc("snaprag_queries_total", outcome="no_results")
-        return build_failure_response(question, found.rewritten_question)
-
     memory = finalize_memory(memory, found.top_context)
+
+    if not found.ranked_chunks and not memory_block(memory).strip():
+        metrics.inc("snaprag_queries_total", outcome="no_results")
+        return build_failure_response(question, found.rewritten_question, memory)
 
     first = make_attempt(question, found, memory, history, "initial")
 
@@ -108,6 +107,11 @@ def process_query(
     if use_cache:
         set_cache(cache_key, response)
 
-    metrics.inc("snaprag_queries_total", outcome="answered" if best.supported else "unverified")
+    outcome = (
+        "answered" if best.supported and best.complete
+        else "incomplete" if best.supported
+        else "unverified"
+    )
+    metrics.inc("snaprag_queries_total", outcome=outcome)
 
     return response

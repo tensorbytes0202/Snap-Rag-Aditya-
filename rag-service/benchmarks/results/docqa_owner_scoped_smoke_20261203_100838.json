@@ -1,0 +1,104 @@
+{
+ "meta": {
+  "document": "A Suitable Boy Vikram Seth.pdf",
+  "model": "gemini-3.5-flash-lite",
+  "started": "2026-12-03 10:08",
+  "retrieval_only": true,
+  "questions": 1,
+  "commit": "60bf1d9*",
+  "seed": 0,
+  "temperature": 0,
+  "sample": null,
+  "ids": [
+   "q01"
+  ],
+  "archs": {
+   "dense_k5": "dense top-5",
+   "hybrid_k5": "dense + BM25 (RRF) top-5",
+   "hybrid_rerank_k5": "hybrid + cross-encoder top-5"
+  },
+  "sources": {
+   "dense_k5": "naive RAG",
+   "hybrid_k5": "standard hybrid RAG",
+   "hybrid_rerank_k5": "standard advanced RAG"
+  },
+  "finished": "2026-12-03 10:09"
+ },
+ "rows": [
+  {
+   "arch": "dense_k5",
+   "id": "q01",
+   "type": "multi_hop",
+   "difficulty": "medium",
+   "answerable": true,
+   "seconds": 5.42,
+   "active_seconds": 5.42,
+   "calls": 0,
+   "tokens_in": 0,
+   "tokens_out": 0,
+   "pages": [
+    9,
+    11,
+    70,
+    94,
+    115
+   ],
+   "passages": 5,
+   "context_chars": 8510,
+   "answer": null,
+   "context_recall": 0.5,
+   "page_hit": true,
+   "page_recall": 0.5
+  },
+  {
+   "arch": "hybrid_k5",
+   "id": "q01",
+   "type": "multi_hop",
+   "difficulty": "medium",
+   "answerable": true,
+   "seconds": 1.09,
+   "active_seconds": 1.09,
+   "calls": 0,
+   "tokens_in": 0,
+   "tokens_out": 0,
+   "pages": [
+    9,
+    11,
+    70,
+    94,
+    115
+   ],
+   "passages": 5,
+   "context_chars": 8510,
+   "answer": null,
+   "context_recall": 0.5,
+   "page_hit": true,
+   "page_recall": 0.5
+  },
+  {
+   "arch": "hybrid_rerank_k5",
+   "id": "q01",
+   "type": "multi_hop",
+   "difficulty": "medium",
+   "answerable": true,
+   "seconds": 1.38,
+   "active_seconds": 1.38,
+   "calls": 0,
+   "tokens_in": 0,
+   "tokens_out": 0,
+   "pages": [
+    9,
+    11,
+    70,
+    71,
+    115
+   ],
+   "passages": 5,
+   "context_chars": 8849,
+   "answer": null,
+   "context_recall": 0.5,
+   "page_hit": true,
+   "page_recall": 0.5
+  }
+ ]
+}

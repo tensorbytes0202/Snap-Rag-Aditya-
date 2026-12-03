@@ -20,7 +20,7 @@ from app.services.retrieval_pipeline import (
     retrieve_chunks,
     run_retrieval_pipeline,
 )
-from app.services.rrf_service import rrf_fusion
+from app.services.rrf_service import candidate_identity, rrf_fusion
 
 
 _log = logging.getLogger(__name__)
@@ -48,6 +48,36 @@ MIN_BM25_CANDIDATES = 10
 _DENSE_KEYS = ("text", "parent_text", "page", "document", "chunk_id", "parent_id", "vector_score")
 
 
+def _trace_candidate(chunk: dict, rank: int) -> dict:
+    scores = {
+        key: float(chunk[key])
+        for key in ("vector_score", "bm25_score", "rrf_score", "rerank_score")
+        if isinstance(chunk.get(key), (int, float))
+    }
+    sources = list(chunk.get("retrieval_sources") or [])
+    if not sources and chunk.get("retrieval_type"):
+        sources = [chunk["retrieval_type"]]
+    return {
+        "rank": rank,
+        "document": _document(chunk),
+        "page": chunk.get("page"),
+        "chunk_id": chunk.get("chunk_id"),
+        "parent_id": chunk.get("parent_id"),
+        "child_id": chunk.get("child_id"),
+        "retrieval_sources": sources,
+        "scores": scores,
+    }
+
+
+def _excluded_candidates(candidates: list, kept: list, reason: str) -> list:
+    kept_ids = {candidate_identity(chunk) for chunk in kept}
+    return [
+        {**_trace_candidate(chunk, rank), "reason": reason}
+        for rank, chunk in enumerate(candidates, start=1)
+        if candidate_identity(chunk) not in kept_ids
+    ]
+
+
 @dataclass
 class Retrieval:
 
@@ -62,6 +92,7 @@ class Retrieval:
     limit: int = 5
     # The query plan, so a retry can reuse it instead of planning again.
     plan: dict = field(default_factory=dict)
+    trace: dict = field(default_factory=dict)
 
     def deeper(self, step: int) -> "Retrieval | None":
         """The next batch: the same ranking read `step` passages further (no new
@@ -96,6 +127,49 @@ class Retrieval:
 
         return "\n\n".join(passages)
 
+    def trace_snapshot(self) -> dict:
+        if not self.trace:
+            return {}
+        return {
+            **self.trace,
+            "context_selection": self.context_selection_trace(),
+        }
+
+    def context_selection_trace(self) -> dict:
+        selected = []
+        excluded = []
+        seen_passages = {}
+        for rank, chunk in enumerate(self.top_chunks, start=1):
+            passage = (
+                f"[Source: {_document(chunk)}, PDF page {chunk.get('page')}]\n"
+                + (chunk.get("parent_text") or chunk["text"])
+            )
+            if passage in seen_passages:
+                excluded.append({
+                    **_trace_candidate(chunk, rank),
+                    "reason": "duplicate_context_passage",
+                    "kept_candidate_id": seen_passages[passage],
+                })
+                continue
+            candidate = _trace_candidate(chunk, rank)
+            seen_passages[passage] = candidate.get("chunk_id")
+            selected.append(candidate)
+
+        for rank, chunk in enumerate(self.ranked_chunks[self.limit:], start=self.limit + 1):
+            excluded.append({
+                **_trace_candidate(chunk, rank),
+                "reason": "context_passage_limit",
+            })
+
+        return {
+            "limit": self.limit,
+            "selected": selected,
+            "excluded": excluded,
+            "final_pages": sorted({
+                item["page"] for item in selected if item.get("page") is not None
+            }),
+        }
+
 
 def _document(item: dict):
 
@@ -114,27 +188,34 @@ def _parent_key(chunk: dict) -> tuple:
     return (_document(chunk), chunk.get("page"), chunk.get("parent_id"))
 
 
-def _merge_rankings(rankings: list[list]) -> list:
+def _merge_rankings(rankings: list[list], excluded: list | None = None) -> list:
     """Round-robin over the per-query rankings (best of every query first),
     keeping one chunk per parent passage."""
 
     merged = []
-
-    seen = set()
+    seen = {}
 
     for rank in range(max(map(len, rankings), default=0)):
 
-        for ranking in rankings:
+        for query_index, ranking in enumerate(rankings):
 
             if rank >= len(ranking):
                 continue
 
             chunk = ranking[rank]
 
-            if _parent_key(chunk) in seen:
+            parent_key = _parent_key(chunk)
+            if parent_key in seen:
+                if excluded is not None:
+                    excluded.append({
+                        **_trace_candidate(chunk, rank + 1),
+                        "reason": "duplicate_parent",
+                        "query_index": query_index,
+                        "kept_candidate_id": seen[parent_key],
+                    })
                 continue
 
-            seen.add(_parent_key(chunk))
+            seen[parent_key] = chunk.get("chunk_id")
 
             merged.append(chunk)
 
@@ -150,6 +231,7 @@ def run_retrieval(
     plan: dict | None = None,
     extra_queries=(),
     wide: bool = False,
+    capture_trace: bool = False,
 ) -> Retrieval:
     """Stops early when nothing is found: `results` is empty if dense search
     found nothing, `ranked_chunks` is empty if nothing survived reranking.
@@ -172,6 +254,7 @@ def run_retrieval(
         pipeline = plan
 
     metadata = dict(pipeline["metadata"])
+    extra_queries = list(extra_queries)
     subqueries = list(dict.fromkeys([*pipeline["subqueries"], *extra_queries]))[:MAX_SUBQUERIES]
     spread = 2 if wide else 1
     config = {
@@ -184,6 +267,20 @@ def run_retrieval(
         metadata["document_name"] = active_document
 
     found = Retrieval(subqueries, pipeline["query_type"], config, plan=pipeline)
+    if capture_trace:
+        found.trace = {
+            "original_query": question,
+            "plan": {
+                "query_type": pipeline["query_type"],
+                "subqueries": list(pipeline["subqueries"]),
+                "hyde_query": pipeline.get("hyde"),
+                "extra_queries": extra_queries,
+                "effective_subqueries": subqueries,
+                "metadata_filters": metadata,
+                "retrieval_config": config,
+            },
+            "query_stages": [],
+        }
 
     step("Understood the question", rewritten=found.rewritten_question, kind=found.query_type)
 
@@ -194,11 +291,15 @@ def run_retrieval(
     for subquery in subqueries:
 
         # HyDE (short questions only) widens the dense search, never BM25.
-        dense = retrieve_chunks(
+        dense_searches = [] if capture_trace else None
+        trace_options = {"trace": dense_searches} if capture_trace else {}
+        dense_before_document_filter = retrieve_chunks(
             [subquery, pipeline["hyde"]] if pipeline["hyde"] else [subquery], metadata, config,
             owner_key=owner_key,
+            **trace_options,
         )
 
+        dense = dense_before_document_filter
         if active_document:
             dense = [r for r in dense if _document(r) == active_document]
 
@@ -226,24 +327,80 @@ def run_retrieval(
 
         found.hybrid_chunks += hybrid
 
-        rankings.append(rerank_chunks(subquery, hybrid[:RERANK_POOL * spread]))
+        reranker_limit = RERANK_POOL * spread
+        reranker_input = hybrid[:reranker_limit]
+        reranked = rerank_chunks(subquery, reranker_input)
+        rankings.append(reranked)
 
-    if not found.results:
-        _log.info("No dense results for active document: %s", active_document)
-        step("Dense retrieval found nothing")
+        if capture_trace:
+            found.trace["query_stages"].append({
+                "query": subquery,
+                "dense_searches": dense_searches,
+                "dense_candidates": [
+                    _trace_candidate(chunk, rank)
+                    for rank, chunk in enumerate(dense_chunks, start=1)
+                ],
+                "bm25_candidates": [
+                    _trace_candidate(chunk, rank)
+                    for rank, chunk in enumerate(bm25_chunks, start=1)
+                ],
+                "rrf_candidates": [
+                    _trace_candidate(chunk, rank)
+                    for rank, chunk in enumerate(hybrid, start=1)
+                ],
+                "reranker_input": [
+                    _trace_candidate(chunk, rank)
+                    for rank, chunk in enumerate(reranker_input, start=1)
+                ],
+                "reranked_output": [
+                    _trace_candidate(chunk, rank)
+                    for rank, chunk in enumerate(reranked, start=1)
+                ],
+                "excluded": {
+                    "active_document_filter": _excluded_candidates(
+                        dense_before_document_filter, dense, "active_document_filter"
+                    ),
+                    "fusion": _excluded_candidates(
+                        [*dense_chunks, *bm25_chunks], hybrid, "not_present_after_fusion"
+                    ),
+                    "reranker_pool": _excluded_candidates(
+                        hybrid, reranker_input, "reranker_pool_limit"
+                    ),
+                    "reranker_output": _excluded_candidates(
+                        reranker_input, reranked, "not_returned_by_reranker"
+                    ),
+                },
+            })
+
+    if not found.hybrid_chunks:
+        _log.info("Dense and BM25 retrieval found nothing for active document: %s", active_document)
+        step("Dense and keyword retrieval found nothing")
+        if capture_trace:
+            found.trace["merged_candidates"] = []
+            found.trace["merge_exclusions"] = []
         return found
 
-    step("Dense retrieval found chunks", count=len(found.results))
+    if found.results:
+        step("Dense retrieval found chunks", count=len(found.results))
+    else:
+        step("Keyword retrieval found chunks", count=len(found.bm25_chunks))
 
     step("Re-ranking with cross-encoder")
 
-    found.ranked_chunks = _merge_rankings(rankings)
+    merge_exclusions = [] if capture_trace else None
+    found.ranked_chunks = _merge_rankings(rankings, merge_exclusions)
 
     per_query = PER_QUERY if len(subqueries) > 1 else config["passages"]
     found.limit = min(MAX_PASSAGES, (per_query + (2 if wide else 0)) * len(subqueries))
 
     # Citations name the pages the LLM actually reads, not every dense hit.
     found.sources = build_sources(found.top_chunks)
+    if capture_trace:
+        found.trace["merged_candidates"] = [
+            _trace_candidate(chunk, rank)
+            for rank, chunk in enumerate(found.ranked_chunks, start=1)
+        ]
+        found.trace["merge_exclusions"] = merge_exclusions
 
     _log.info(
         "Queries=%d Dense=%d BM25=%d Hybrid=%d Reranked=%d Context=%d",

@@ -59,11 +59,18 @@ def record_wait(seconds: float) -> None:
             box["wait"] += seconds
 
 
+def record_llm_retry() -> None:
+    box = _call_box.get()
+    if box is not None:
+        with _lock:
+            box["retries"] += 1
+
+
 @contextmanager
 def count_llm_calls():
-    """Yields {"n", "prompt_tokens", "completion_tokens", "wait"} so far; final after the block."""
+    """Yields per-request call, token, wait and retry totals."""
 
-    box = {"n": 0, "prompt_tokens": 0, "completion_tokens": 0, "wait": 0.0}
+    box = {"n": 0, "prompt_tokens": 0, "completion_tokens": 0, "wait": 0.0, "retries": 0}
     token = _call_box.set(box)
 
     try:

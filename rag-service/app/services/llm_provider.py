@@ -9,7 +9,7 @@ from openai import OpenAI
 
 from app.core.config import settings
 from app.core.exceptions import LLMProviderError
-from app.core.metrics import record_llm_call, record_usage, record_wait
+from app.core.metrics import record_llm_call, record_llm_retry, record_usage, record_wait
 
 _log = logging.getLogger(__name__)
 
@@ -186,6 +186,7 @@ def chat(
             if delay is None or attempt == settings.LLM_MAX_RETRIES:
                 raise LLMProviderError(str(exc)) from exc
 
+            record_llm_retry()
             record_wait(delay)
             time.sleep(delay)
 

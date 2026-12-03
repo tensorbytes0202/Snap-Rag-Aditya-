@@ -159,7 +159,7 @@ def recall_memory(user_id: str, chat_id: str, question: str, active_document: st
 
     except Exception as exc:
         _log.warning("Memory recall failed for chat %s: %s", chat_id, exc)
-        memory["error"] = str(exc)[:200]
+        memory["error"] = "reconstruction_failed"
         return memory
 
     memory["candidates"] = result["kept"]

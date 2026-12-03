@@ -268,7 +268,9 @@ def _adaptive(question, document, offline=False, plan=None):
     and the answer cache (a single-turn question has none of them). With a `plan`
     the intent routing is replaced by that fixed plan."""
 
-    found = run_retrieval(question, document, plan=plan, owner_key=DOC_OWNER_KEY)
+    found = run_retrieval(
+        question, document, plan=plan, owner_key=DOC_OWNER_KEY, capture_trace=True
+    )
 
     if offline:
         return {"answer": None, "chunks": found.top_chunks, "context": found.top_context}
@@ -286,20 +288,36 @@ def _adaptive(question, document, offline=False, plan=None):
     best, _ = run_batches(
         question,
         first,
-        lambda **overrides: run_retrieval(question, document, owner_key=DOC_OWNER_KEY, **overrides),
+        lambda **overrides: run_retrieval(
+            question,
+            document,
+            owner_key=DOC_OWNER_KEY,
+            capture_trace=True,
+            **overrides,
+        ),
         deeper_attempt,
     )
 
     return {
         "answer": present_answer(best),
+        "original_answer": best.answer,
         "chunks": best.found.top_chunks,
         "context": best.found.top_context,
         "confidence": best.confidence,
         "supported": best.supported,
+        "verification": best.verification,
+        "unsupported_claims": best.verification.get("unsupported_claims", []),
+        "retrieval_trace": best.found.trace_snapshot(),
         # Every attempt with its confidence signals and answer, so a threshold and the
         # weights can be replayed offline (see calibrate.py).
-        "attempts": [{"strategy": a.strategy, "confidence": a.confidence, "signals": a.signals, "supported": a.supported,
-                      "passages": len(a.found.top_chunks), "answer": a.answer} for a in attempts],
+        "attempts": [
+            {
+                **a.summary(),
+                "answer": a.answer,
+                "retrieval_trace": a.found.trace_snapshot(),
+            }
+            for a in attempts
+        ],
     }
 
 
@@ -319,8 +337,19 @@ def _retrieval_only(plan_for):
     """SnapRAG's retrieval alone (nothing is answered): to see what its planner and HyDE do to the pages read."""
 
     def run(question, document, offline=False):
-        found = run_retrieval(question, document, plan=plan_for(question), owner_key=DOC_OWNER_KEY)
-        return {"answer": None, "chunks": found.top_chunks, "context": found.top_context}
+        found = run_retrieval(
+            question,
+            document,
+            plan=plan_for(question),
+            owner_key=DOC_OWNER_KEY,
+            capture_trace=True,
+        )
+        return {
+            "answer": None,
+            "chunks": found.top_chunks,
+            "context": found.top_context,
+            "retrieval_trace": found.trace_snapshot(),
+        }
 
     return run
 

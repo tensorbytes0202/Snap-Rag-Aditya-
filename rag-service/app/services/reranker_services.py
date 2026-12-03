@@ -28,6 +28,11 @@ def rerank_chunks(
         pairs
     )
 
+    if len(scores) != len(chunks):
+        raise RuntimeError(
+            f"Cross-encoder returned {len(scores)} score(s) for {len(chunks)} candidate(s)"
+        )
+
     ranked = []
 
     # ==========================================

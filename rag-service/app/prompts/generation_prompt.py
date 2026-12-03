@@ -97,12 +97,16 @@ Rules:
 4. If the question has several parts, answer every part the context supports and
    write "Not found in the retrieved text: <what is missing>" for each part it does
    not. Reply exactly "Insufficient information found." only when the context
-   supports no part of the question.
-5. Every passage starts with [Source: document, PDF page N]. When you state a rule
-   or name a case, cite its page as (PDF p. N) using only that N, never a number
-   printed inside the passage text. If the passage's running header visibly shows
-   the book's own page number, you may add it as (printed p. M). Never cite a page,
-   section number, case name or quotation that does not appear in the context.
+   supports no part of the question. If asked for a specific name or value (such as
+   a locality), do not substitute a general description; give the exact value from
+   context or explicitly say that value was not found.
+5. Every passage starts with [Source: document, PDF page N]. This bracketed source
+   marker is retrieval metadata: never copy it into the answer. Cite every factual
+   statement with its supporting page in exactly this form: (PDF p. N), using only
+   the N from a passage that directly supports that statement, never a number printed
+   inside passage text. If the passage's running header visibly shows the book's own
+   page number, you may add it as (printed p. M). Never cite a page, section number,
+   case name or quotation that does not appear in the context.
 6. Keep what the context states apart from your own application of it to the
    question's facts (e.g. "The text states:" / "Applying this:").
 7. Follow the formatting instructions strictly.

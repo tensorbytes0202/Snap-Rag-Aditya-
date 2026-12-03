@@ -5,8 +5,8 @@ from contextlib import asynccontextmanager
 
 from app.api.dependencies.embedding import get_embedding_model
 from app.api.dependencies.reranker import get_cross_encoder
-from app.api.dependencies.qdrant import qdrant_client
 from app.core.config import settings
+from app.repositories.vector_repository import create_collection
 
 
 logger = logging.getLogger(__name__)
@@ -36,7 +36,7 @@ async def lifespan(app):
     try:
         get_embedding_model()
         get_cross_encoder()
-        qdrant_client.get_collections()
+        create_collection()
     except Exception:
         logger.warning("Startup warm-up failed", exc_info=True)
 

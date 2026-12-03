@@ -9,7 +9,7 @@ import pytest
 from benchmarks.docqa import stats
 from benchmarks.docqa.export import to_latex
 from benchmarks.docqa.report import render
-from benchmarks.docqa.scoring import score_answer, score_retrieval
+from benchmarks.docqa.scoring import score_answer, score_citations, score_retrieval
 
 
 DATASET = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "benchmarks", "docqa", "dataset.json")
@@ -49,6 +49,73 @@ def test_every_reference_answer_scores_as_correct():
     assert [i["id"] for i in data["questions"] if not score_answer(i, i["answer"])["correct"]] == []
 
 
+def test_benchmark_error_rows_keep_the_complete_qdrant_response(monkeypatch):
+    from benchmarks.docqa import architectures, run
+
+    body = "Raw response content: " + ("owner_key index missing " * 30)
+
+    class UnexpectedResponse(Exception):
+        pass
+
+    def fail(*_args, **_kwargs):
+        raise UnexpectedResponse(body)
+
+    previous = architectures.ARCHITECTURES["dense_k5"]
+    monkeypatch.setitem(
+        architectures.ARCHITECTURES,
+        "dense_k5",
+        (previous[0], fail, previous[2], previous[3]),
+    )
+
+    row = run.ask(
+        "dense_k5",
+        {"id": "q1", "type": "detail", "difficulty": "easy", "question": "?"},
+        "document.pdf",
+        offline=True,
+    )
+
+    assert row["error"] == f"UnexpectedResponse: {body}"
+
+
+def test_hybrid_fusion_and_reranking_paths_run_with_candidates(monkeypatch):
+    from benchmarks.docqa import architectures
+
+    dense = [{"chunk_id": "dense"}]
+    bm25 = [{"chunk_id": "bm25"}]
+    fused = [{"chunk_id": "fused"}]
+    reranked = [{"chunk_id": "reranked"}]
+    seen = {}
+
+    def dense_search(question, document, k):
+        seen["dense"] = (question, document, k)
+        return dense
+
+    def bm25_search(question, document, k):
+        seen["bm25"] = (question, document, k)
+        return bm25
+
+    monkeypatch.setattr(architectures, "_dense", dense_search)
+    monkeypatch.setattr(architectures, "_bm25", bm25_search)
+
+    def fuse(dense_hits, bm25_hits):
+        seen["fusion"] = (dense_hits, bm25_hits)
+        return fused
+
+    def rerank(question, chunks):
+        seen["rerank"] = (question, chunks)
+        return reranked
+
+    monkeypatch.setattr(architectures, "rrf_fusion", fuse)
+    monkeypatch.setattr(architectures, "rerank_chunks", rerank)
+
+    assert architectures._hybrid("question", "document.pdf") == fused
+    assert seen["dense"] == ("question", "document.pdf", architectures.POOL)
+    assert seen["bm25"] == ("question", "document.pdf", architectures.POOL)
+    assert seen["fusion"] == (dense, bm25)
+    assert architectures._rerank("question", "document.pdf") == reranked
+    assert seen["rerank"] == ("question", fused)
+
+
 # ---------- scoring ----------
 
 def test_an_answer_needs_every_fact():
@@ -78,6 +145,17 @@ def test_retrieval_is_scored_on_the_context_and_the_pages_read():
     assert score_retrieval(FALSE_PREMISE, "anything", [33]) is None
 
 
+def test_citation_page_accuracy_is_distinct_from_source_resolution():
+    sources = [{"document": "book.pdf", "page": 99, "text": "Prem Nivas"}]
+    citation_refs = [{"source_id": 1, "document": "book.pdf", "page": 99}]
+
+    scored = score_citations(ITEM, "See (PDF p. 99).", sources, citation_refs)
+
+    assert scored["citation_precision"] == 1.0
+    assert scored["citation_page_accuracy"] == 0.0
+    assert scored["citation_recall"] == 0.0
+
+
 # ---------- report ----------
 
 def row(arch, id, correct, recall=1.0):
@@ -101,6 +179,37 @@ def test_report_compares_architectures_on_the_same_questions():
     assert "Holm" in text
 
 
+def test_report_distinguishes_verifier_support_from_confidence_threshold_passage():
+    rows = [
+        {**row("snaprag", "q1", False), "confidence": 0.90, "supported": True},
+        {**row("snaprag", "q2", True), "confidence": 0.70, "supported": True},
+        {**row("snaprag", "q3", True), "confidence": 0.85, "supported": True},
+    ]
+    result = {
+        "meta": {
+            "document": "d.pdf",
+            "model": "m",
+            "started": "now",
+            "questions": 3,
+            "confidence_thresholds": {"stop": 0.8},
+            "archs": {"snaprag": "SnapRAG"},
+        },
+        "rows": rows,
+    }
+
+    text = render(result)
+    confidence_line = next(
+        line for line in text.split("## Confidence check", 1)[1].splitlines()
+        if line.startswith("| `snaprag` |")
+    )
+
+    assert "Verifier says supported" in text
+    assert "Reached stop threshold (0.8)" in text
+    assert "| `snaprag` | 0.82 | 3/3 (100%) | 2/3 (67%) |" in confidence_line
+    assert "1/2 = 50.0%" in confidence_line
+    assert "1/1 = 100.0%" in confidence_line
+
+
 def test_a_retrieval_only_report_has_no_answer_tables():
     result = {"meta": {"document": "d.pdf", "model": "m", "started": "now", "questions": 2, "retrieval_only": True,
                        "archs": {"dense_k5": "dense"}},
@@ -110,6 +219,87 @@ def test_a_retrieval_only_report_has_no_answer_tables():
     text = render(result)
 
     assert "## Retrieval quality" in text and "## Answer quality" not in text
+
+
+def test_report_does_not_call_explicit_question_ids_an_evenly_spaced_sample():
+    dataset = json.load(open(DATASET, encoding="utf-8"))
+    selected_ids = ["q02", "q01", "q66"]
+    result = {
+        "meta": {
+            "document": "d.pdf",
+            "model": "m",
+            "started": "now",
+            "questions": len(selected_ids),
+            "sample": None,
+            "ids": selected_ids,
+            "archs": {"snaprag": "SnapRAG"},
+        },
+        "rows": [row("snaprag", question_id, True) for question_id in selected_ids],
+    }
+
+    text = render(result, dataset)
+
+    assert "targeted subset of 3" in text
+    assert "Selected IDs: q02, q01, q66." in text
+    assert "This is an evenly spaced sample" not in text
+
+
+def test_zero_hit_retrievers_still_appear_in_retrieval_report():
+    row_data = {
+        "id": "q1", "type": "detail", "difficulty": "easy", "answerable": True,
+        "context_recall": 0.0, "page_hit": False, "page_recall": 0.0,
+        "passages": 0, "context_chars": 0, "calls": 0, "seconds": 0.0,
+        "active_seconds": 0.0, "tokens_in": 0, "tokens_out": 0, "pages": [],
+    }
+    result = {
+        "meta": {"document": "d.pdf", "model": "m", "started": "now", "questions": 1, "retrieval_only": True,
+                 "archs": {"closed_book": "no retrieval", "dense_k5": "dense"}},
+        "rows": [{**row_data, "arch": "closed_book"}, {**row_data, "arch": "dense_k5"}],
+    }
+
+    text = render(result)
+    retrieval_table = text.split("## Retrieval quality", 1)[1]
+
+    assert "| `dense_k5` |" in retrieval_table and "| `closed_book` |" not in retrieval_table
+    assert "0/1 = 0.0%" in retrieval_table
+
+
+def test_report_includes_faithfulness_citations_and_non_success_statuses():
+    completed = {
+        **row("dense_k5", "q1", True),
+        "status": "success",
+        "citation_precision": 1.0,
+        "citation_recall": 1.0,
+        "citation_page_accuracy": 1.0,
+        "citation_coverage": True,
+        "invalid_citation_rate": 0.0,
+        "unsupported_citation_rate": 0.0,
+        "evaluation_verification_status": "ok",
+        "answer_faithful": True,
+        "answer_complete": True,
+        "unsupported_claim_count": 0,
+        "unsupported_claims": [],
+    }
+    failed = {**row("dense_k5", "q2", False), "status": "failed", "error": "verifier failed"}
+    result = {
+        "meta": {
+            "document": "d.pdf",
+            "model": "m",
+            "started": "now",
+            "questions": 2,
+            "archs": {"dense_k5": "dense"},
+        },
+        "rows": [completed, failed],
+    }
+
+    text = render(result)
+
+    assert "## Citation and answer faithfulness" in text
+    assert "Verified faithfulness by question type" in text
+    assert "Answer completeness by question type" in text
+    assert "Complete answers" in text
+    assert "1/1 = 100.0%" in text
+    assert "Verifier verdicts are not independent gold labels." in text
 
 
 # ---------- statistics ----------
@@ -155,8 +345,9 @@ def test_latex_tables_scale_to_the_page_and_have_unique_labelled_captions():
 
 # ---------- calibration ----------
 
-def attempt(level, correct, passages):
-    return {"signals": {"model": level, "similarity": level, "spread": level}, "supported": True, "passages": passages, "correct": float(correct)}
+def attempt(level, correct, passages, complete=True):
+    return {"signals": {"model": level, "similarity": level, "spread": level}, "supported": True,
+            "complete": complete, "passages": passages, "correct": float(correct)}
 
 
 def test_calibration_replays_attempts_and_prefers_the_threshold_that_reads_more_when_it_helps():
@@ -177,6 +368,22 @@ def test_an_unsupported_answer_never_reaches_the_threshold():
     from benchmarks.docqa import calibrate
 
     assert calibrate.confidence({"model": 1, "similarity": 1, "spread": 1}, False, (0.5, 0.25, 0.25), 0.8) == 0.79
+
+
+def test_calibration_replays_incomplete_attempts_below_the_threshold():
+    from benchmarks.docqa import calibrate
+
+    data = [
+        attempt(1.0, 0, 3, complete=False),
+        attempt(0.9, 1, 6),
+    ]
+
+    assert calibrate.confidence(
+        data[0]["signals"], True, (0.5, 0.25, 0.25), 0.8, complete=False
+    ) == 0.79
+    replayed = calibrate.replay(data, (0.5, 0.25, 0.25), 0.8)
+    assert replayed["correct"] == 1.0
+    assert replayed["attempts"] == 2
 
 
 def test_memqa_scoring():

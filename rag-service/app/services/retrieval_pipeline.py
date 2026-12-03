@@ -71,7 +71,7 @@ def run_retrieval_pipeline(question: str, force_hyde: bool = False):
 # Dense Retrieval
 # ==========================================================
 
-def retrieve_chunks(queries, metadata, config, *, owner_key):
+def retrieve_chunks(queries, metadata, config, *, owner_key, trace=None):
     """Dense search for every query, merged: each chunk keeps its best
     score, sorted best first. Only `owner_key`'s own documents are searched."""
 
@@ -92,7 +92,9 @@ def retrieve_chunks(queries, metadata, config, *, owner_key):
             owner_key=owner_key,
         )
 
-        for hit in hits:
+        query_candidates = []
+        query_exclusions = []
+        for rank, hit in enumerate(hits, start=1):
 
             payload = hit.payload or {}
 
@@ -112,9 +114,44 @@ def retrieve_chunks(queries, metadata, config, *, owner_key):
             }
 
             key = chunk["chunk_id"] or (chunk["document"], chunk["page"], chunk["text"][:100])
+            candidate_trace = {
+                "rank": rank,
+                "document": chunk["document"],
+                "page": chunk["page"],
+                "chunk_id": chunk["chunk_id"],
+                "parent_id": chunk["parent_id"],
+                "vector_score": chunk["vector_score"],
+            }
+            if trace is not None:
+                query_candidates.append(candidate_trace)
 
             if key not in best or chunk["vector_score"] > best[key]["vector_score"]:
+                if key in best and trace is not None:
+                    query_exclusions.append({
+                        **{
+                            "document": best[key]["document"],
+                            "page": best[key]["page"],
+                            "chunk_id": best[key]["chunk_id"],
+                            "parent_id": best[key]["parent_id"],
+                            "vector_score": best[key]["vector_score"],
+                        },
+                        "reason": "replaced_by_higher_dense_score",
+                        "replacement_chunk_id": chunk["chunk_id"],
+                    })
                 best[key] = chunk
+            elif trace is not None:
+                query_exclusions.append({
+                    **candidate_trace,
+                    "reason": "duplicate_dense_hit_lower_score",
+                    "kept_chunk_id": best[key]["chunk_id"],
+                })
+
+        if trace is not None:
+            trace.append({
+                "query": query,
+                "candidates": query_candidates,
+                "excluded": query_exclusions,
+            })
 
     return sorted(best.values(), key=lambda c: c["vector_score"], reverse=True)
 

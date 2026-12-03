@@ -607,7 +607,14 @@ def test_the_whole_retrieval_runs_on_stored_data_and_stays_inside_the_owner(inge
         return "The answer."
 
     def check(question, answer, found, memory, strategy):
-        return Attempt(strategy, answer, {"supported": True, "confidence": 0.95}, 0.95, found, {"model": 0.95})
+        return Attempt(
+            strategy,
+            answer,
+            {"supported": True, "complete": True, "confidence": 0.95},
+            0.95,
+            found,
+            {"model": 0.95},
+        )
 
     monkeypatch.setattr(answering, "generate_answer", generate)
     monkeypatch.setattr(answering, "check_answer", check)

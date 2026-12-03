@@ -25,6 +25,14 @@ def build_success_response(
         "answer": answer,
         "followup_questions": followups,
         "verification": verification,
+        "answer_complete": (
+            verification.get("complete", True) is True
+            if isinstance(verification, dict) else None
+        ),
+        "missing_parts": (
+            verification.get("missing_parts", [])
+            if isinstance(verification, dict) else []
+        ),
         "confidence": confidence,
         "retrieved_dense": len(results),
         "retrieved_bm25": len(bm25_chunks),
@@ -44,9 +52,9 @@ def build_success_response(
 # Failure Response
 # ==========================================================
 
-def build_failure_response(question, rewritten_question):
+def build_failure_response(question, rewritten_question, memory=None):
 
-    return {
+    response = {
         "question": question,
         "rewritten_question": rewritten_question,
         "answer": "No relevant information found in the uploaded documents.",
@@ -58,3 +66,9 @@ def build_failure_response(question, rewritten_question):
         "sources": [],
         "citations": [],
     }
+
+    if memory is not None:
+        response["retrieved_memory"] = memory
+        response["memory_status"] = "reconstruction_failed" if memory.get("error") else "empty"
+
+    return response

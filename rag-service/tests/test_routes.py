@@ -227,7 +227,9 @@ def stub_stream(monkeypatch, tokens=("The ", "answer."), first=0.95, revised=Non
         called.checks += 1
         if check_error:
             raise check_error
-        return Attempt(strategy, answer, {"supported": first >= 0.8, "confidence": first}, first, found,
+        return Attempt(strategy, answer, {
+            "supported": first >= 0.8, "complete": True, "missing_parts": [], "confidence": first,
+        }, first, found,
                        {"model": first})
 
     monkeypatch.setattr(query_stream, "retrieve_context", retrieve_context)
@@ -252,8 +254,13 @@ def test_streaming_query_emits_tokens_then_verification(monkeypatch):
 
     assert "".join(e["token"] for e in events if e["type"] == "token") == "The answer."
     assert kinds.index("citations") < kinds.index("token") < kinds.index("verification")
-    assert events[-1] == {"type": "verification", "supported": True, "confidence": 0.95, "signals": {"model": 0.95},
-                          "verification": {"supported": True, "confidence": 0.95}}
+    assert events[-1] == {
+        "type": "verification", "supported": True, "complete": True, "missing_parts": [],
+        "confidence": 0.95, "signals": {"model": 0.95},
+        "verification": {
+            "supported": True, "complete": True, "missing_parts": [], "confidence": 0.95,
+        },
+    }
     assert not any(e["type"] == "revised" for e in events)
 
 
@@ -262,7 +269,14 @@ def test_streaming_query_reports_the_recalled_memory(monkeypatch):
 
     recalled = next(e for e in run_stream() if e.get("message") == "Memory recalled")
 
-    assert recalled["detail"] == {"lambda": 0.4, "snapshots": 1, "sentences": 1, "state_items": 2}
+    assert recalled["detail"] == {
+        "lambda": 0.4,
+        "snapshots": 1,
+        "sentences": 1,
+        "state_items": 2,
+        "snapshot_refs": [1],
+        "sentence_sources": ["snapshot"],
+    }
 
 
 def test_without_a_chat_there_is_no_recall(monkeypatch):
@@ -274,7 +288,7 @@ def test_without_a_chat_there_is_no_recall(monkeypatch):
 
 
 def test_a_low_confidence_answer_is_revised(monkeypatch):
-    better = Attempt("corrective", "Better answer.", {"supported": True}, 0.9,
+    better = Attempt("corrective", "Better answer.", {"supported": True, "complete": True}, 0.9,
                      SimpleNamespace(sources=[{"document": "d.pdf", "page": 7}]))
     stub_stream(monkeypatch, first=0.4, revised=better)
 
@@ -285,7 +299,7 @@ def test_a_low_confidence_answer_is_revised(monkeypatch):
     assert revised["citations"][0]["page"] == 7 and revised["attempts"] == [{"strategy": "deeper"}]
 
 
-def test_a_revision_that_is_no_better_is_not_sent(monkeypatch):
+def test_an_unsupported_answer_is_replaced_with_a_warning_even_without_a_better_attempt(monkeypatch):
     called, retrieved = stub_stream(monkeypatch, first=0.4)
 
     def keep_first(question, first, retrieve, attempt_from):
@@ -293,7 +307,43 @@ def test_a_revision_that_is_no_better_is_not_sent(monkeypatch):
 
     monkeypatch.setattr(query_stream, "run_batches", keep_first)
 
-    assert not any(e["type"] == "revised" for e in run_stream())
+    revised = next(e for e in run_stream() if e["type"] == "revised")
+    assert revised["supported"] is False
+    assert "could not be fully confirmed" in revised["answer"]
+
+
+def test_stream_replaces_supported_but_incomplete_answer_with_warning(monkeypatch):
+    stub_stream(monkeypatch, first=0.5)
+
+    def incomplete_check(question, answer, found, memory, strategy):
+        return Attempt(
+            strategy,
+            answer,
+            {
+                "supported": True,
+                "complete": False,
+                "missing_parts": ["the named locality"],
+                "confidence": 0.5,
+            },
+            0.5,
+            found,
+            {"model": 0.5},
+        )
+
+    monkeypatch.setattr(query_stream, "check_answer", incomplete_check)
+    monkeypatch.setattr(
+        query_stream, "run_batches",
+        lambda question, first, retrieve, attempt_from: (first, [first.summary()]),
+    )
+
+    events = run_stream()
+    verification = next(event for event in events if event["type"] == "verification")
+    revised = next(event for event in events if event["type"] == "revised")
+
+    assert verification["supported"] is True and verification["complete"] is False
+    assert revised["answer"].startswith("The answer.")
+    assert "answer is incomplete" in revised["answer"]
+    assert revised["missing_parts"] == ["the named locality"]
 
 
 def test_an_unavailable_check_leaves_the_delivered_answer_alone(monkeypatch):
@@ -307,8 +357,10 @@ def test_an_unavailable_check_leaves_the_delivered_answer_alone(monkeypatch):
 def test_nothing_found_ends_with_an_error_and_no_tokens(monkeypatch):
     called, retrieved = stub_stream(monkeypatch)
     retrieved.results = []
+    retrieved.ranked_chunks = []
+    retrieved.sources = []
 
-    events = run_stream()
+    events = run_stream(session=None)
 
     assert [e["type"] for e in events if e["type"] in ("error", "token", "verification")] == ["error"]
 

@@ -11,7 +11,7 @@ from app.core.identity import owner_key as owner_key_of
 from app.services.abrag import run_batches
 from app.services.answering import check_answer, full_context, make_attempt, present_answer
 from app.services.generation_service import stream_answer
-from app.services.memory_retriever import finalize_memory
+from app.services.memory_retriever import finalize_memory, memory_block
 from app.services.query_context import retrieve_context
 from app.services.query_runner import run_retrieval
 from app.services.retrieval_pipeline import build_citations, source_previews
@@ -34,11 +34,7 @@ def stream_query(question: str, active_document: str | None = None, history=None
         emit({"type": "step", "message": "Recalling verified memory of earlier turns"})
 
     def on_retrieval_complete(found):
-        if not found.results:
-            emit({"type": "error", "message": "No relevant information found in the selected document."})
-        elif not found.ranked_chunks:
-            emit({"type": "error", "message": "No relevant information found."})
-        else:
+        if found.ranked_chunks:
             emit({
                 "type": "citations",
                 "citations": build_citations(found.sources),
@@ -72,10 +68,18 @@ def stream_query(question: str, active_document: str | None = None, history=None
             yield {"type": "error", "message": str(exc)}
             return
 
-    if not found.results or not found.ranked_chunks:
+    memory = finalize_memory(recalled_memory, found.top_context)
+
+    if not found.ranked_chunks and not memory_block(memory).strip():
+        yield {
+            "type": "error",
+            "message": "No relevant information found in the selected document or conversation memory.",
+            "memory_status": "reconstruction_failed" if memory and memory.get("error") else "empty",
+        }
         return
 
-    memory = finalize_memory(recalled_memory, found.top_context)
+    if not found.ranked_chunks:
+        yield {"type": "citations", "citations": [], "sources": []}
 
     if memory is not None:
         yield {
@@ -86,6 +90,10 @@ def stream_query(question: str, active_document: str | None = None, history=None
                 "snapshots": len(memory["snapshots"]),
                 "sentences": len(memory["sentences"]),
                 "state_items": memory.get("state_items", 0),
+                "snapshot_refs": memory.get("snapshots", []),
+                "sentence_sources": sorted({
+                    item.get("source") for item in memory["sentences"] if item.get("source")
+                }),
             },
         }
 
@@ -116,12 +124,18 @@ def stream_query(question: str, active_document: str | None = None, history=None
     yield {
         "type": "verification",
         "supported": first.supported,
+        "complete": first.complete,
+        "missing_parts": first.verification.get("missing_parts", []),
         "confidence": first.confidence,
         "signals": first.signals,
         "verification": first.verification,
     }
 
-    if first.confidence >= settings.STOP_CONFIDENCE:
+    if (
+        first.supported
+        and first.complete
+        and first.confidence >= settings.STOP_CONFIDENCE
+    ):
         return
 
     yield {
@@ -143,12 +157,15 @@ def stream_query(question: str, active_document: str | None = None, history=None
         _log.warning("Stream extra batches failed: %s", exc)
         return
 
-    if best is not first:
-        metrics.inc("snaprag_revised_answers_total")
+    if best is not first or not best.supported or not best.complete:
+        if best is not first:
+            metrics.inc("snaprag_revised_answers_total")
         yield {
             "type": "revised",
             "answer": present_answer(best),
             "supported": best.supported,
+            "complete": best.complete,
+            "missing_parts": best.verification.get("missing_parts", []),
             "confidence": best.confidence,
             "signals": best.signals,
             "citations": build_citations(best.found.sources),

@@ -1,9 +1,10 @@
 """Calibrates SnapRAG's AB-RAG confidence on held-out questions.
 
 The `snaprag_calib` architecture never stops early, so each question has every attempt (the first batch
-and the deeper ones) with its three confidence signals and its answer. That lets any weights and threshold
-be replayed offline without new LLM calls: the policy reads attempts in order, stops at the first whose
-confidence reaches the threshold, and returns the most confident attempt it has read (as run_batches does).
+and the deeper ones) with its confidence signals, support/completeness verdict, missing parts, pages, and
+answer. That lets any weights and threshold be replayed offline without new LLM calls: the policy applies
+the live incomplete/unsupported cap, stops at the first attempt whose confidence reaches the threshold,
+and returns the most confident attempt it has read (as run_batches does).
 
     python -m benchmarks.docqa.calibrate benchmarks/results/docqa_full75.json --test-from benchmarks/results/docqa_pilot30.json
 
@@ -28,15 +29,15 @@ WEIGHTS = [(a / 4, b / 4, (4 - a - b) / 4) for a in range(5) for b in range(5 - 
 EXTRA_ATTEMPT_PENALTY = 0.01        # accuracy points one more attempt must buy to be worth its LLM calls
 
 
-def confidence(signals: dict, supported: bool, weights, threshold: float) -> float:
+def confidence(signals: dict, supported: bool, weights, threshold: float, complete: bool = True) -> float:
     """The AB-RAG confidence of an attempt under `weights`: the weighted mean of its signals,
-    capped just below the threshold when the checker did not support the answer."""
+    capped just below the threshold when the checker found it unsupported or incomplete."""
 
     model, similarity, spread = (signals.get(k, 0.0) for k in ("model", "similarity", "spread"))
     total = sum(weights) or 1.0
     value = (weights[0] * model + weights[1] * similarity + weights[2] * spread) / total
 
-    return round(min(value, threshold - 0.01) if not supported else value, 2)
+    return round(min(value, threshold - 0.01) if not supported or complete is False else value, 2)
 
 
 def questions(rows: list[dict], dataset: dict) -> dict:
@@ -59,7 +60,13 @@ def replay(attempts: list[dict], weights, threshold: float, limit: int | None = 
 
     for attempt in attempts[:limit]:
         read += 1
-        conf = confidence(attempt["signals"], attempt["supported"], weights, threshold)
+        conf = confidence(
+            attempt["signals"],
+            attempt["supported"],
+            weights,
+            threshold,
+            complete=attempt.get("complete", True),
+        )
 
         if conf > best_conf:
             best, best_conf = attempt, conf
@@ -130,7 +137,16 @@ def render(rows: list[dict], dataset: dict, test_ids: set[str]) -> tuple[str, di
 
     header = ["Policy", "Weights (model / similarity / spread)", "Threshold", "Accuracy (exact 95% CI)", "Attempts per question", "Pages of the last attempt"]
     signal = signal_auroc(data, [i for i in data])
-    first_conf = [confidence(data[i][0]["signals"], data[i][0]["supported"], DEFAULT["weights"], DEFAULT["threshold"]) for i in data]
+    first_conf = [
+        confidence(
+            data[i][0]["signals"],
+            data[i][0]["supported"],
+            DEFAULT["weights"],
+            DEFAULT["threshold"],
+            complete=data[i][0].get("complete", True),
+        )
+        for i in data
+    ]
 
     out = ["# Calibration of the AB-RAG confidence", "",
            f"Attempts were recorded for {len(data)} questions with `snaprag_calib` (it never stops early). The weights and the threshold were chosen on the "
