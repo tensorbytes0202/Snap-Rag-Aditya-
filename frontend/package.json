@@ -11,6 +11,8 @@
   "dependencies": {
     "@base-ui/react": "^1.9.0",
     "@prisma/client": "^6.19.3",
+    "@tidbcloud/prisma-adapter": "^6.17.0",
+    "@tidbcloud/serverless": "^0.3.0",
     "bcryptjs": "^3.0.3",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
