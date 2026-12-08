@@ -4,7 +4,8 @@ import { db } from "@/lib/db";
 import { rateLimit } from "@/lib/rate-limit";
 import { rag, RagError } from "@/services/rag";
 
-export const maxDuration = 900;
+// Vercel Hobby caps functions at 300 s.
+export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 
 const MAX_BYTES = 50 * 1024 * 1024; // same cap as the RAG service
