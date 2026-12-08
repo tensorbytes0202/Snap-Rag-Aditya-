@@ -1,7 +1,7 @@
 // SnapRAG application database.
 //
-// PostgreSQL owns users, conversations, messages, document metadata, settings
-// and feedback. The RAG service (FastAPI) owns the vectors (Qdrant), the caches
+// TiDB owns users, conversations, messages, document metadata, settings
+// and feedback. The RAG service (FastAPI) owns the vectors (Qdrant), caches
 // (Redis) and its own append-only turn log / snapshot files, which the memory
 // engine needs. `Conversation.backendChatId` links the two.
 
@@ -10,13 +10,8 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"
-  // Runtime queries. On Neon use the POOLED host (name contains "-pooler") with
-  // sslmode=require&pgbouncer=true&connect_timeout=15.
-  url       = env("DATABASE_URL")
-  // Used only by `prisma migrate` (needs a direct, non-pooled connection).
-  // Locally it can simply equal DATABASE_URL.
-  directUrl = env("DIRECT_URL")
+  provider = "mysql"
+  url      = env("DATABASE_URL")
 }
 
 enum MessageRole {
@@ -38,9 +33,8 @@ enum FeedbackRating {
 model User {
   id           String   @id @default(cuid())
   name         String
-  email        String   @unique
+  email        String   @unique @db.VarChar(254)
   passwordHash String
-  // Bumped when the password changes so older session cookies stop working.
   tokenVersion Int      @default(0)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
@@ -56,10 +50,7 @@ model Conversation {
   id            String    @id @default(cuid())
   userId        String
   title         String    @default("New chat")
-  // The RAG service's chat id (32 hex chars): its turn log, snapshots and
-  // conversation state live under this id.
   backendChatId String?   @unique
-  // Set when the chat is pinned to one document ("document-specific chat").
   documentName  String?
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @default(now())
@@ -68,17 +59,15 @@ model Conversation {
   user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   messages Message[]
 
-  @@index([userId, archivedAt, updatedAt(sort: Desc)])
+  @@index([userId, archivedAt, updatedAt])
 }
 
 model Message {
   id             String      @id @default(cuid())
   conversationId String
   role           MessageRole
-  content        String
+  content        String      @db.Text
   createdAt      DateTime    @default(now())
-  // Assistant messages: citations, sources, verification, confidence,
-  // attempts, retrieved memory, follow-up questions, steps.
   metadata       Json?
 
   conversation Conversation      @relation(fields: [conversationId], references: [id], onDelete: Cascade)
@@ -90,29 +79,27 @@ model Message {
 model Document {
   id               String         @id @default(cuid())
   userId           String
-  // Name the RAG service stores the PDF under (sanitised original name).
   filename         String
   fileSize         Int
   mimeType         String
   pages            Int?
   chunks           Int?
   processingStatus DocumentStatus @default(PROCESSING)
-  errorMessage     String?
+  errorMessage     String?        @db.Text
   createdAt        DateTime       @default(now())
   updatedAt        DateTime       @updatedAt
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([userId, filename])
-  @@index([userId, createdAt(sort: Desc)])
+  @@index([userId, createdAt])
 }
 
 model UserSettings {
   id          String   @id @default(cuid())
   userId      String   @unique
   theme       String   @default("system")
-  // sendOnEnter, showSources, showConfidence, showSuggestions, ...
-  preferences Json     @default("{}")
+  preferences Json
   updatedAt   DateTime @updatedAt
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -123,19 +110,19 @@ model MessageFeedback {
   messageId String
   userId    String
   rating    FeedbackRating
-  comment   String?
+  comment   String?        @db.VarChar(1000)
   createdAt DateTime       @default(now())
 
   message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
   user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([messageId, userId])
+  @@index([userId])
 }
 
 model PasswordResetToken {
   id        String    @id @default(cuid())
   userId    String
-  // SHA-256 of the token; the token itself is only ever in the reset link.
   tokenHash String    @unique
   expiresAt DateTime
   usedAt    DateTime?

@@ -4,7 +4,7 @@ import { hashPassword } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { clientIp, rateLimit } from "@/lib/rate-limit";
 import { createSession } from "@/lib/session";
-import { signupSchema } from "@/lib/validators";
+import { DEFAULT_PREFERENCES, signupSchema } from "@/lib/validators";
 
 export const POST = handle(async (request) => {
   const limit = rateLimit(`signup:${clientIp(request)}`, 10, 3600);
@@ -24,7 +24,7 @@ export const POST = handle(async (request) => {
       name,
       email,
       passwordHash: await hashPassword(password),
-      settings: { create: {} },
+      settings: { create: { preferences: DEFAULT_PREFERENCES } },
     },
     select: { id: true, name: true, email: true, tokenVersion: true },
   });

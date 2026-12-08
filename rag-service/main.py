@@ -1,10 +1,10 @@
-from dotenv import load_dotenv
+from app.core.env import load_root_env
 
 # LangSmith reads LANGSMITH_TRACING / LANGSMITH_API_KEY / LANGSMITH_PROJECT
 # straight from os.environ, but pydantic-settings only parses .env into
 # `settings` without exporting it. Load .env into the environment first,
 # before any module that is traced gets imported.
-load_dotenv()
+load_root_env()
 
 import logging
 

@@ -2,6 +2,8 @@ import os
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.env import PROJECT_ROOT
+
 
 class Settings(BaseSettings):
 
@@ -353,7 +355,7 @@ class Settings(BaseSettings):
     # ==========================================
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=PROJECT_ROOT / ".env",
         extra="ignore",
     )
 

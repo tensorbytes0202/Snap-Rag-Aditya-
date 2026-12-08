@@ -35,7 +35,7 @@ function RenameForm({ initial, onCancel, onSave }: { initial: string; onCancel: 
   }
 
   return (
-    <form onSubmit={submit} className="grid gap-4">
+    <form method="post" onSubmit={submit} className="grid gap-4">
       <DialogHeader>
         <DialogTitle>Rename conversation</DialogTitle>
         <DialogDescription>Choose a title that helps you find it later.</DialogDescription>

@@ -15,7 +15,7 @@ retrieval, answer generation, verification, and its append-only memory history.
 Browser
   │
   ▼
-Next.js web app (:3000) ─────────────► PostgreSQL
+Next.js web app (:3000) ─────────────► TiDB Cloud (MySQL-compatible)
   │                                     users, conversations, messages,
   │ server-side short-lived JWT         documents, settings, feedback
   ▼
@@ -27,7 +27,7 @@ FastAPI RAG service (:8001)
        └── LangSmith tracing is optional
 ```
 
-PostgreSQL is the source for frontend records, not the RAG service's document or memory
+TiDB is the source for frontend records, not the RAG service's document or memory
 files. The service's `Conversation.backendChatId` is the link between the two histories.
 The RAG service currently supports the local `ObjectStore` backend. R2 is a future
 backend, not an available deployment option. Redis is optional and fail-open; Qdrant and

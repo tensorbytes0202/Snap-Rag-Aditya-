@@ -24,7 +24,7 @@ const SSE_LINE_END = String.fromCharCode(10);
  * `revised`, `error`) are forwarded unchanged. This route adds `init` (ids,
  * first), `saved` (database ids of the stored messages, last) and ends with
  * `done`. The finished turn -- including a partial one if the reader stopped --
- * is stored in PostgreSQL; the service keeps its own turn log for memory.
+ * is stored in TiDB; the service keeps its own turn log for memory.
  */
 export const POST = handle(async (request) => {
   const user = await requireUser();

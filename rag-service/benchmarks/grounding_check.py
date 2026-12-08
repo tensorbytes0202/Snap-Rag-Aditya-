@@ -15,9 +15,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 os.chdir(ROOT)
 
-from dotenv import load_dotenv
+from app.core.env import load_root_env
 
-load_dotenv(os.path.join(ROOT, "..", ".env"))
+load_root_env()
 
 import logging
 

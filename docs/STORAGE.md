@@ -115,5 +115,5 @@ places that choose a backend. An R2 backend would implement the same
 `ObjectStore` methods over an S3 client (conditional writes via
 `If-None-Match` / `If-Match`), keep the keys above under a prefix, and be
 selected with `STORAGE_BACKEND=r2`. Until then that value raises
-`NotImplementedError`. Moving the registry and usage counters to PostgreSQL,
+`NotImplementedError`. Moving the registry and usage counters to TiDB,
 BM25 versioning and asynchronous ingestion are separate, later phases.

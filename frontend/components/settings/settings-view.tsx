@@ -168,7 +168,7 @@ export function SettingsView({ memberSince }: { memberSince: string }) {
 
           <TabsContent value="account" className="mt-6">
             <Section title="Profile">
-              <form onSubmit={saveName} className="space-y-4 p-5">
+              <form method="post" onSubmit={saveName} className="space-y-4 p-5">
                 <div className="space-y-1.5">
                   <Label htmlFor="name">Name</Label>
                   <Input id="name" value={name} onChange={(e) => setName(e.target.value)} maxLength={80} className="h-9 max-w-sm" />
@@ -187,7 +187,7 @@ export function SettingsView({ memberSince }: { memberSince: string }) {
 
           <TabsContent value="security" className="mt-6">
             <Section title="Change password" description="Changing it signs you out on every other device.">
-              <form onSubmit={changePassword} className="space-y-4 p-5">
+              <form method="post" onSubmit={changePassword} className="space-y-4 p-5">
                 {(
                   [
                     ["current", "Current password", "current-password"],

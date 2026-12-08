@@ -5,7 +5,11 @@ import { db } from "@/lib/db";
 import { DEFAULT_PREFERENCES, settingsPatchSchema } from "@/lib/validators";
 
 async function load(userId: string) {
-  const row = await db.userSettings.upsert({ where: { userId }, create: { userId }, update: {} });
+  const row = await db.userSettings.upsert({
+    where: { userId },
+    create: { userId, preferences: DEFAULT_PREFERENCES },
+    update: {},
+  });
   return {
     theme: row.theme,
     preferences: { ...DEFAULT_PREFERENCES, ...(row.preferences as Record<string, boolean>) },

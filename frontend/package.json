@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
-    "build": "next build",
-    "start": "next start",
+    "dev": "node scripts/load-root-env.mjs dev",
+    "build": "node scripts/load-root-env.mjs build",
+    "start": "node scripts/load-root-env.mjs start",
     "lint": "eslint"
   },
   "dependencies": {

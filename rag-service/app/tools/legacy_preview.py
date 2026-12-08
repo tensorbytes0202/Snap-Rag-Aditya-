@@ -28,9 +28,9 @@ import json
 import os
 import sys
 
-from dotenv import load_dotenv
+from app.core.env import load_root_env
 
-load_dotenv()
+load_root_env()
 
 # The app's settings insist on these two secrets; this tool never uses them.
 os.environ.setdefault("JWT_SECRET_KEY", "legacy-preview-unused")

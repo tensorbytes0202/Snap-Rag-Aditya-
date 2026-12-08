@@ -10,10 +10,9 @@ Run from the rag-service/ folder:
 
 import sys
 
-from dotenv import load_dotenv
+from app.core.env import load_root_env
 
-# Same lookup as main.py: finds .env here or in a parent folder (e.g. the project root).
-load_dotenv()
+load_root_env()
 
 from app.core.security import create_access_token  # noqa: E402
 

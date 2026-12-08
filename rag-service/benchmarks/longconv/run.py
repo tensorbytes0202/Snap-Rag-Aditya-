@@ -483,9 +483,9 @@ def main(argv=None):
         os.environ.setdefault("JWT_SECRET_KEY", "dry-run")
         os.environ.setdefault("LLM_GATEWAY_TOKEN", "dry-run")
     else:
-        from dotenv import load_dotenv
-        load_dotenv()
-        load_dotenv(os.path.join(ROOT, "..", ".env"))
+        from app.core.env import load_root_env
+
+        load_root_env()
 
     import logging
     logging.disable(logging.CRITICAL)

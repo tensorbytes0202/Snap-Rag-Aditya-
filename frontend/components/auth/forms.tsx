@@ -80,7 +80,7 @@ export function LoginForm() {
   }
 
   return (
-    <form onSubmit={onSubmit} className="space-y-4" noValidate>
+    <form method="post" onSubmit={onSubmit} className="space-y-4" noValidate>
       <Field id="email" label="Email" type="email" autoComplete="email" placeholder="you@example.com" error={errors.email} autoFocus />
       <Field
         id="password"
@@ -133,7 +133,7 @@ export function SignupForm() {
   }
 
   return (
-    <form onSubmit={onSubmit} className="space-y-4" noValidate>
+    <form method="post" onSubmit={onSubmit} className="space-y-4" noValidate>
       <Field id="name" label="Name" autoComplete="name" placeholder="Ada Lovelace" error={errors.name} autoFocus />
       <Field id="email" label="Email" type="email" autoComplete="email" placeholder="you@example.com" error={errors.email} />
       <Field id="password" label="Password" type="password" autoComplete="new-password" hint="At least 8 characters, with letters and a number." error={errors.password} />
@@ -190,7 +190,7 @@ export function ForgotForm() {
   }
 
   return (
-    <form onSubmit={onSubmit} className="space-y-4" noValidate>
+    <form method="post" onSubmit={onSubmit} className="space-y-4" noValidate>
       <Field id="email" label="Email" type="email" autoComplete="email" placeholder="you@example.com" error={error} autoFocus />
       <Submit pending={pending}>Send reset link</Submit>
     </form>
@@ -240,7 +240,7 @@ export function ResetForm() {
   }
 
   return (
-    <form onSubmit={onSubmit} className="space-y-4" noValidate>
+    <form method="post" onSubmit={onSubmit} className="space-y-4" noValidate>
       <Field id="password" label="New password" type="password" autoComplete="new-password" hint="At least 8 characters, with letters and a number." autoFocus />
       <Field id="confirm" label="Confirm password" type="password" autoComplete="new-password" error={error} />
       <Submit pending={pending}>Update password</Submit>

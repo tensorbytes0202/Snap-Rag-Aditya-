@@ -161,7 +161,7 @@ export default async function LandingPage() {
           </Reveal>
           <Reveal className="mt-6" delay={0.15}>
             <p className="text-sm text-muted-foreground">
-              Vector search runs on Qdrant, caching on Redis, and conversations and accounts on PostgreSQL. The research engine behind SnapRAG is described in the project paper.
+              Vector search runs on Qdrant, caching on Redis, and conversations and accounts on TiDB. The research engine behind SnapRAG is described in the project paper.
             </p>
           </Reveal>
         </section>

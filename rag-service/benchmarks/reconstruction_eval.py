@@ -23,9 +23,9 @@ import sys
 import tempfile
 import time
 
-from dotenv import load_dotenv
+from app.core.env import load_root_env
 
-load_dotenv()
+load_root_env()
 
 from app.core.config import settings  # noqa: E402  (after load_dotenv)
 

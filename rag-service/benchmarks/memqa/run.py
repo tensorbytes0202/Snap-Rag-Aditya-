@@ -23,9 +23,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from dotenv import load_dotenv  # noqa: E402
+from app.core.env import load_root_env  # noqa: E402
 
-load_dotenv(os.path.join(ROOT, "..", ".env"))
+load_root_env()
 
 from benchmarks.atomic import dump_json  # noqa: E402
 from benchmarks.docqa.scoring import DECLINE  # noqa: E402

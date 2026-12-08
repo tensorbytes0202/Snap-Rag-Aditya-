@@ -213,9 +213,9 @@ conversations at higher compression (Phase 6).
 │   ├── app/                     pages: (marketing) landing, (auth), (dashboard) chat/library/..., api/
 │   ├── components/              chat, sidebar (app), documents, memory, settings, usage, ui
 │   ├── lib/ services/ hooks/    server helpers, the FastAPI client (services/rag.ts), browser API client
-│   ├── prisma/                  PostgreSQL schema + migrations
+│   ├── prisma/                  TiDB/MySQL schema + preserved migration history
 │   └── proxy.ts                 optimistic redirect for signed-out visitors
-├── docker-compose.yml           PostgreSQL (and, with --profile infra, Qdrant + Redis)
+├── docker-compose.yml           optional legacy PostgreSQL, Qdrant + Redis
 ├── .env.example                 every environment variable, with placeholders
 ├── legacy/streamlit_app.py      the original Streamlit UI, kept until the web app is signed off
 ├── rag-service/                 FastAPI backend (port 8001)
@@ -262,8 +262,8 @@ Requirements:
 - Optional: [Tesseract OCR](https://github.com/UB-Mannheim/tesseract/wiki), for image-only PDF pages
 
 The Dev Container installs the backend and frontend dependencies, then starts Next.js on
-port 3000 and FastAPI on port 8001. Configure `.env` and start PostgreSQL separately as
-described below.
+port 3000 and FastAPI on port 8001. Configure the root `.env` with the hosted TiDB
+connection before using database-backed features.
 
 ### 1. Install
 
@@ -284,44 +284,31 @@ docker run -d --name snaprag-qdrant -p 6333:6333 -v snaprag-qdrant:/qdrant/stora
 The volume keeps indexed documents if the Qdrant container is ever removed. Afterwards,
 `docker start snaprag-redis snaprag-qdrant` is enough.
 
-### 3. Create `.env` in the project root
-
-```ini
-# Required
-JWT_SECRET_KEY=change-me-to-a-long-random-string
-LLM_GATEWAY_URL=http://localhost:8006/v1
-LLM_GATEWAY_TOKEN=your-gateway-or-api-token
-
-# Local services (the defaults are Docker hostnames)
-QDRANT_HOST=localhost
-REDIS_HOST=localhost
-
-# Optional
-LLM_MODEL=gemini-3.5-flash-lite
-LLM_REASONING_EFFORT=low
-LANGSMITH_TRACING=true
-LANGSMITH_API_KEY=your-langsmith-key
-LANGSMITH_PROJECT=snaprag
-```
-
-`.env` is git-ignored. Never commit real keys. `.env.example` lists every variable.
-
-### Hosted services (Neon, Qdrant Cloud, Upstash)
-
-Each service is chosen by its variables; leave the hosted ones empty to use the local one.
-Nothing in `docker-compose.yml` is required when all three are hosted.
-
-**Neon (PostgreSQL)**: in the Neon console open *Connect* and copy both strings into
-`frontend/.env` and `frontend/.env.local`. `DATABASE_URL` is the pooled one (host contains
-`-pooler`) with `?sslmode=require&pgbouncer=true&connect_timeout=15`; `DIRECT_URL` is the
-direct one (no `-pooler`) with `?sslmode=require`. Migrations go over `DIRECT_URL` because
-PgBouncer cannot run them:
+### 3. Create the root `.env`
 
 ```powershell
-cd frontend
-npx prisma migrate deploy      # apply the existing migrations (production / hosted)
-npx prisma migrate dev         # only when you change schema.prisma locally
+Copy-Item .env.example .env
 ```
+
+Fill in the TiDB Cloud URL, TLS CA path, session/JWT secrets, and service credentials.
+The frontend scripts and Prisma CLI load this root file; FastAPI and its benchmark
+scripts resolve the same file from their source location. Do not create frontend copies.
+The TiDB URL must use `sslaccept=strict` and the verified CA path. `.env` is git-ignored;
+never commit secrets or expose them through `NEXT_PUBLIC_*`.
+
+The original PostgreSQL schema and migration history are preserved under
+`frontend/prisma/postgresql-backup/`; they are not compatible migration history for TiDB.
+The new MySQL migration under `frontend/prisma/migrations/` is a review draft and has not
+been applied. Do not run a migration, `db push`, or reset command until the generated SQL
+and data migration plan have been reviewed and separately approved.
+
+### Hosted services (TiDB Cloud, Qdrant Cloud, Upstash)
+
+**TiDB Cloud Starter**: set `DATABASE_URL` in the root `.env` to the MySQL-compatible
+TiDB endpoint and database. Include `sslaccept=strict` and the relative CA path
+`../../cert/isrgrootx1.pem`; the certificate file must be present in the repository at
+build time and included in the frontend deployment. Prisma uses this single URL;
+`DIRECT_URL` is not configured.
 
 **Qdrant Cloud**: create a cluster, then set `QDRANT_URL=https://<cluster>:6333` and
 `QDRANT_API_KEY` in the root `.env`. When `QDRANT_URL` is empty, `QDRANT_HOST`/`QDRANT_PORT`
@@ -359,11 +346,11 @@ pointing at a new cluster. Cached keys written before the prefix existed (`answe
 ## Web app (Next.js)
 
 The web app replaces the Streamlit UI. Next.js owns accounts, conversations, messages,
-settings and document metadata (PostgreSQL via Prisma); the FastAPI service stays the
+settings and document metadata (TiDB via Prisma); the FastAPI service stays the
 only place that does retrieval, generation, verification and memory.
 
 ```
-Browser ──► Next.js :3000 ──► PostgreSQL        users, conversations, messages,
+Browser ──► Next.js :3000 ──► TiDB              users, conversations, messages,
               │                                  documents, settings, feedback
               │  server-side only: a 5-minute JWT (sub = user id)
               ▼
@@ -373,7 +360,7 @@ Browser ──► Next.js :3000 ──► PostgreSQL        users, conversations
 
 Two things to know:
 
-- **One source of truth per thing.** PostgreSQL holds what the UI shows. The service keeps
+- **One source of truth per thing.** TiDB holds what the UI shows. The service keeps
   its own append-only turn log and snapshot files because the memory engine needs them;
   `Conversation.backendChatId` links the two. Editing or regenerating a message changes
   the UI history, but the service's log is append-only by design, so the earlier turn
@@ -386,39 +373,38 @@ Two things to know:
 ### 1. Database
 
 ```powershell
-copy .env.example .env          # then fill it in (see below)
-docker compose up -d postgres   # PostgreSQL on localhost:5433
+Copy-Item .env.example .env     # then fill it in before starting the app
 ```
 
-### 2. Frontend environment
-
-Copy `frontend/.env.example` to `frontend/.env.local` and fill it in. The Prisma CLI reads
-only `frontend/.env`, so put `DATABASE_URL` and `DIRECT_URL` there too.
+### 2. Environment variables
 
 | Variable | Purpose |
 |---|---|
-| `DATABASE_URL` | Runtime Postgres connection (Neon: the pooled string) |
-| `DIRECT_URL` | Used only by `prisma migrate` (Neon: the direct string; local: same as `DATABASE_URL`) |
+| `DATABASE_URL` | TiDB MySQL connection with strict CA verification |
+| `TIDB_CA_PATH` | Root-relative CA path used by the Python connectivity check |
 | `SESSION_SECRET` | Signs the login cookie, 32+ chars, different from `JWT_SECRET_KEY` |
-| `JWT_SECRET_KEY`, `JWT_ALGORITHM` | Must equal the root `.env` values |
-| `RAG_SERVICE_URL` | FastAPI base URL, called server-side only |
+| `JWT_SECRET_KEY`, `JWT_ALGORITHM` | Shared by the Next.js server and FastAPI |
+| `RAG_SERVICE_URL` | FastAPI base URL, server-side only |
 | `APP_URL` | Public base URL for password-reset links; required in production |
-| `NEXT_PUBLIC_APP_NAME` | The only variable sent to the browser |
+| `NEXT_PUBLIC_APP_NAME` | Non-secret display name |
 
 Generate secrets with `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
-Everything except `NEXT_PUBLIC_APP_NAME` stays on the server.
+Keep all other values server-side.
 
-### 3. Run
+### 3. Validate local configuration
 
 ```powershell
-cd frontend
+Set-Location frontend
 npm ci
-npx prisma migrate deploy        # create the tables (uses DIRECT_URL)
-npm run dev                      # http://localhost:3000 (Next picks the next free port if it is taken)
+npx prisma validate
+npx prisma generate
+npm run dev
 ```
 
-Start the backend (below) on port 8001 in another terminal. Sign up, upload a PDF in the
-Library (or with the paperclip in the chat), and ask.
+These commands validate the Prisma schema and generate the client; they do not migrate
+or modify database data. Run `npm ci` before the Prisma commands if dependencies are not
+installed. Database connectivity can be checked after rotating any exposed credentials
+and reviewing the schema deployment plan.
 
 Pages: `/` landing, `/login`, `/signup`, `/forgot-password`, `/chat`, `/library`,
 `/history`, `/memory`, `/settings`, `/usage`.

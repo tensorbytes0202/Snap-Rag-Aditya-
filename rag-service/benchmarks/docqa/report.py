@@ -636,8 +636,8 @@ def run_settings() -> dict:
     """The settings that shape the results, from the current configuration (for the reproducibility table)."""
 
     try:
-        from dotenv import load_dotenv
-        load_dotenv(os.path.join(ROOT, "..", ".env"))
+        from app.core.env import load_root_env
+        load_root_env()
         from app.core.config import settings
     except Exception:
         return {}
@@ -652,8 +652,8 @@ def prepare(results: list[dict]) -> None:
     """Fills in what older result files lack: the run settings and each architecture's description and source."""
 
     try:
-        from dotenv import load_dotenv
-        load_dotenv(os.path.join(ROOT, "..", ".env"))
+        from app.core.env import load_root_env
+        load_root_env()
         from benchmarks.docqa.architectures import ARCHITECTURES
     except Exception:
         ARCHITECTURES = {}

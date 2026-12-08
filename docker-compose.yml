@@ -1,14 +1,15 @@
 # Local infrastructure for SnapRAG.
 #
-#   docker compose up -d postgres            # just the app database
+#   docker compose --profile legacy-postgres up -d postgres
 #   docker compose --profile infra up -d     # + Qdrant and Redis
 #
 # If you already run Qdrant on :6333 and Redis on :6379 (for example the
-# snaprag-qdrant / snaprag-redis containers), start only `postgres`.
+# snaprag-qdrant / snaprag-redis containers), use the matching service only.
 #
-# Everything here is optional. With hosted services (Neon, Qdrant Cloud,
-# Upstash) none of it is needed: set DATABASE_URL / QDRANT_URL / REDIS_URL
-# instead and do not start the matching container.
+# The PostgreSQL service is legacy local development only and is not used by
+# the app's TiDB configuration. Hosted services (TiDB Cloud, Qdrant Cloud,
+# Upstash) need no matching container.
+# Set POSTGRES_PASSWORD in the root .env before starting the legacy profile.
 #
 # The Next.js app (frontend/) and the FastAPI RAG service (rag-service/) run
 # on the host during development; see README.md.
@@ -17,11 +18,12 @@ name: snaprag
 
 services:
   postgres:
+    profiles: ["legacy-postgres"]
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-snaprag}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
       POSTGRES_DB: ${POSTGRES_DB:-snaprag}
     ports:
       # 5433 on the host so it does not clash with another local Postgres.

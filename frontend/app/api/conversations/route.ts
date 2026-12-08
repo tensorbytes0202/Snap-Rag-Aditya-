@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { handle, requireUser } from "@/lib/api";
 import { conversationSelect } from "@/lib/conversations";
 import { db } from "@/lib/db";
@@ -19,17 +19,33 @@ export const GET = handle(async (request) => {
   const cursor = params.get("cursor") || undefined;
   const limit = Math.min(Math.max(Number(params.get("limit")) || 30, 1), 100);
 
+  let matchingIds: string[] | undefined;
+  if (q) {
+    const archivedFilter = archived
+      ? Prisma.sql`c.\`archivedAt\` IS NOT NULL`
+      : Prisma.sql`c.\`archivedAt\` IS NULL`;
+    const matches = await db.$queryRaw<{ id: string }[]>(Prisma.sql`
+      SELECT c.\`id\`
+      FROM \`Conversation\` AS c
+      WHERE c.\`userId\` = ${user.id}
+        AND ${archivedFilter}
+        AND (
+          LOCATE(LOWER(${q}), LOWER(c.\`title\`)) > 0
+          OR EXISTS (
+            SELECT 1
+            FROM \`Message\` AS m
+            WHERE m.\`conversationId\` = c.\`id\`
+              AND LOCATE(LOWER(${q}), LOWER(m.\`content\`)) > 0
+          )
+        )
+    `);
+    matchingIds = matches.map(({ id }) => id);
+  }
+
   const where: Prisma.ConversationWhereInput = {
     userId: user.id,
     archivedAt: archived ? { not: null } : null,
-    ...(q
-      ? {
-          OR: [
-            { title: { contains: q, mode: "insensitive" } },
-            { messages: { some: { content: { contains: q, mode: "insensitive" } } } },
-          ],
-        }
-      : {}),
+    ...(matchingIds ? { id: { in: matchingIds } } : {}),
   };
 
   const rows = await db.conversation.findMany({
